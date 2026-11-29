@@ -1,0 +1,16 @@
+#!/usr/bin/make -f
+
+export DH_VERBOSE = 1
+
+%:
+	dh $@
+
+override_dh_auto_install:
+	dh_install usr/bin/sync-gdm-avatars-from-nubus usr/bin
+	dh_install etc/nubus-gdm-avatars/config.conf etc/nubus-gdm-avatars
+	dh_install etc/dconf/db/gdm.d/99-nubus-gdm-avatars etc/dconf/db/gdm.d
+	dh_install etc/systemd/system/nubus-gdm-avatars.service lib/systemd/system
+	dh_install etc/systemd/system/nubus-gdm-avatars.timer lib/systemd/system
+
+override_dh_installsystemd:
+	dh_installsystemd --name=nubus-gdm-avatars nubus-gdm-avatars.timer
