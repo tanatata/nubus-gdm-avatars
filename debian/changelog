@@ -1,0 +1,9 @@
+nubus-gdm-avatars (1.1.0-1) resolute; urgency=medium
+
+  * Convert repository to a Debian source package.
+  * Use the existing /etc/machine.secret created by
+    univention-domain-join.
+  * Add systemd service sandboxing.
+  * Add lintian and dpkg-buildpackage validation support.
+
+ -- Admin <admin@example.local>  Sun, 29 Nov 2026 17:15:00 +0000
