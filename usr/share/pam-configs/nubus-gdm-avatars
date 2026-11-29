@@ -1,0 +1,7 @@
+Name: Synchronize Nubus avatars at login
+Default: yes
+Priority: 256
+Session-Type: Additional
+Session-Interactive-Only: yes
+Session:
+	optional			pam_exec.so /usr/bin/sync-gdm-avatars-from-nubus

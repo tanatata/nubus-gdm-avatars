@@ -1,3 +1,18 @@
+nubus-gdm-avatars (1.2.0) resolute; urgency=medium
+
+  * Convert the repository to a native debhelper source package and drop
+    the legacy dpkg-deb build script.
+  * Require univention-domain-join-cli and read LDAP settings from
+    sssd.conf and /etc/machine.secret.
+  * Compile the GDM dconf database on install and removal.
+  * Trigger a sync at interactive login via pam-auth-update.
+  * Depend on accountsservice and PAM runtime modules; recommend gdm3.
+  * Improve LDAP parsing, error handling, logging and atomic file writes;
+    add a self-contained test script.
+  * Add systemd service hardening.
+
+ -- tanatata <30723010+tanatata@users.noreply.github.com>  Sun, 29 Nov 2026 18:36:32 +0100
+
 nubus-gdm-avatars (1.1.0) resolute; urgency=medium
 
   * Convert the repository to a native Debian source package.

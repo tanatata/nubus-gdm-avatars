@@ -1,8 +1,19 @@
 #!/bin/bash
+set -euo pipefail
+umask 022
 
-CONFIG_FILE="/etc/nubus-gdm-avatars/config.conf"
-SSSD_CONF="/etc/sssd/sssd.conf"
-BIND_PW_FILE="/etc/machine.secret"
+# Pfade und externe Programme. Die NUBUS_*-Variablen erleichtern Tests
+# ohne echte Domain-Anbindung; im Normalbetrieb werden die Defaults genutzt.
+CONFIG_FILE="${NUBUS_CONFIG_FILE:-/etc/nubus-gdm-avatars/config.conf}"
+SSSD_CONF="${NUBUS_SSSD_CONF:-/etc/sssd/sssd.conf}"
+BIND_PW_FILE="${NUBUS_BIND_PW_FILE:-/etc/machine.secret}"
+ICON_DIR="${NUBUS_ICON_DIR:-/var/lib/AccountsService/icons}"
+USER_DIR="${NUBUS_USER_DIR:-/var/lib/AccountsService/users}"
+HOME_ROOT="${NUBUS_HOME_ROOT:-/home}"
+LDAPSEARCH_BIN="${NUBUS_LDAPSEARCH:-ldapsearch}"
+ID_BIN="${NUBUS_ID:-id}"
+LOGGER_BIN="${NUBUS_LOGGER:-logger}"
+BASE64_BIN="${NUBUS_BASE64:-base64}"
 
 # Standardwerte
 LDAP_USER_FILTER="(&(objectClass=posixAccount)(uid=*)(!(uid=*$))(!(uid=nobody))(!(uid=Administrator)))"
@@ -14,84 +25,189 @@ if [ -f "$CONFIG_FILE" ]; then
     source "$CONFIG_FILE"
 fi
 
-# Verbindungsdaten aus sssd.conf auslesen
-LDAP_URI=$(grep -m1 '^ldap_uri' "$SSSD_CONF" 2>/dev/null | awk -F'=' '{print $2}' | tr -d ' ')
-LDAP_BASE=$(grep -m1 '^ldap_search_base' "$SSSD_CONF" 2>/dev/null | awk -F'=' '{print $2}' | tr -d ' ')
-BIND_DN=$(grep -m1 '^ldap_default_bind_dn' "$SSSD_CONF" 2>/dev/null | awk -F'=' '{print $2}' | tr -d ' ')
+ERRORS=0
 
-if [ -z "$LDAP_URI" ] || [ -z "$LDAP_BASE" ] || [ -z "$BIND_DN" ] || [ ! -f "$BIND_PW_FILE" ]; then
-    exit 1
-fi
+log() {
+    local level="$1"
+    shift
+    if command -v "$LOGGER_BIN" >/dev/null 2>&1; then
+        "$LOGGER_BIN" -t nubus-gdm-avatars -p "user.$level" "$*" || true
+    else
+        printf 'nubus-gdm-avatars: %s\n' "$*" >&2
+    fi
+}
 
-ICON_DIR="/var/lib/AccountsService/icons"
-USER_DIR="/var/lib/AccountsService/users"
-mkdir -p "$ICON_DIR" "$USER_DIR"
+sssd_value() {
+    local key="$1"
+    awk -v key="$key" '
+        $0 ~ "^[[:space:]]*" key "[[:space:]]*=" {
+            sub(/^[^=]*=[[:space:]]*/, "")
+            sub(/[[:space:]]+$/, "")
+            print
+            exit
+        }
+    ' "$SSSD_CONF"
+}
 
-# Erlaubte Benutzer aus dem LDAP gemäß Filter abrufen
-ALLOWED_USERS=$(ldapsearch -x -LLL -H "$LDAP_URI" -D "$BIND_DN" -y "$BIND_PW_FILE" \
-    -b "$LDAP_BASE" "$LDAP_USER_FILTER" uid 2>/dev/null | \
-    awk '/^uid: / {print $2}')
+ldap_query() {
+    local filter="$1"
+    local attribute="$2"
+    "$LDAPSEARCH_BIN" -x -LLL -H "$LDAP_URI" -D "$BIND_DN" \
+        -y "$BIND_PW_FILE" -b "$LDAP_BASE" "$filter" "$attribute"
+}
+
+ldap_escape() {
+    local value="$1"
+    value=${value//\\/\\5c}
+    value=${value//\*/\\2a}
+    value=${value//\(/\\28}
+    value=${value//\)/\\29}
+    printf '%s' "$value"
+}
 
 set_user_account_config() {
     local username="$1"
     local icon_path="$2"
     local system_account="$3"
     local user_conf="$USER_DIR/$username"
+    local source_file="$user_conf"
+    local tmp_conf
 
-    if [ -f "$user_conf" ]; then
-        sed -i '/^Icon=/d' "$user_conf"
-        sed -i '/^SystemAccount=/d' "$user_conf"
-        if ! grep -q '^\[User\]' "$user_conf"; then
-            echo -e "\n[User]" >> "$user_conf"
-        fi
-        sed -i "/^\[User\]/a SystemAccount=$system_account" "$user_conf"
-        if [ -n "$icon_path" ]; then
-            sed -i "/^\[User\]/a Icon=$icon_path" "$user_conf"
-        fi
-    else
-        {
-            echo "[User]"
-            [ -n "$icon_path" ] && echo "Icon=$icon_path"
-            echo "SystemAccount=$system_account"
-        } > "$user_conf"
+    [ -f "$source_file" ] || source_file=/dev/null
+    tmp_conf=$(mktemp "${USER_DIR}/.${username}.XXXXXX")
+
+    if ! awk -v icon="$icon_path" -v sys="$system_account" '
+        /^\[User\]$/ {
+            seen = 1
+            print
+            print "SystemAccount=" sys
+            if (icon != "") print "Icon=" icon
+            next
+        }
+        /^(Icon|SystemAccount)=/ { next }
+        { print }
+        END {
+            if (!seen) {
+                print "[User]"
+                print "SystemAccount=" sys
+                if (icon != "") print "Icon=" icon
+            }
+        }
+    ' "$source_file" > "$tmp_conf"; then
+        rm -f "$tmp_conf"
+        return 1
     fi
-    chmod 644 "$user_conf"
+
+    chmod 644 "$tmp_conf"
+    mv -f "$tmp_conf" "$user_conf"
 }
+
+write_icon() {
+    local username="$1"
+    local photo_b64="$2"
+    local target="$ICON_DIR/$username"
+    local tmp_icon
+
+    tmp_icon=$(mktemp "${ICON_DIR}/.${username}.XXXXXX")
+    if ! printf '%s' "$photo_b64" | "$BASE64_BIN" -d > "$tmp_icon" 2>/dev/null; then
+        rm -f "$tmp_icon"
+        log err "Konnte jpegPhoto fuer $username nicht dekodieren"
+        return 1
+    fi
+    if [ ! -s "$tmp_icon" ]; then
+        rm -f "$tmp_icon"
+        log err "Leeres jpegPhoto fuer $username"
+        return 1
+    fi
+
+    chmod 644 "$tmp_icon"
+    mv -f "$tmp_icon" "$target"
+}
+
+if [ ! -r "$SSSD_CONF" ]; then
+    log err "Kann $SSSD_CONF nicht lesen"
+    exit 1
+fi
+
+LDAP_URI=$(sssd_value ldap_uri)
+LDAP_BASE=$(sssd_value ldap_search_base)
+BIND_DN=$(sssd_value ldap_default_bind_dn)
+
+if [ -z "$LDAP_URI" ] || [ -z "$LDAP_BASE" ] || [ -z "$BIND_DN" ] || [ ! -r "$BIND_PW_FILE" ]; then
+    log err "LDAP-Verbindungsdaten oder $BIND_PW_FILE fehlen"
+    exit 1
+fi
+
+mkdir -p "$ICON_DIR" "$USER_DIR"
+
+if ! LDAP_LDIF=$(ldap_query "$LDAP_USER_FILTER" uid); then
+    log err "LDAP-Benutzerabfrage fehlgeschlagen"
+    exit 1
+fi
+
+ALLOWED_USERS=$(printf '%s\n' "$LDAP_LDIF" | awk '/^uid: / {print $2}')
 
 sync_user_avatar() {
     local username="$1"
     local uid_short="${username%%@*}"
+    local escaped_uid
+    local photo_b64=""
+    local target_icon=""
 
-    # Prüfen, ob Benutzer im LDAP-Filter erlaubt ist
-    if echo "$ALLOWED_USERS" | grep -Fxq "$uid_short"; then
-        PHOTO_B64=$(ldapsearch -x -H "$LDAP_URI" -D "$BIND_DN" -y "$BIND_PW_FILE" \
-            -b "$LDAP_BASE" "(uid=$uid_short)" jpegPhoto 2>/dev/null | \
-            awk '/^jpegPhoto:: / {print substr($0, 13); flag=1; next} /^ / && flag {print substr($0, 2); next} {flag=0}' | tr -d '\n')
-
-        TARGET_ICON=""
-        if [ -n "$PHOTO_B64" ]; then
-            TARGET_ICON="$ICON_DIR/$username"
-            echo "$PHOTO_B64" | base64 -d > "$TARGET_ICON"
-            chmod 644 "$TARGET_ICON"
-        fi
-        set_user_account_config "$username" "$TARGET_ICON" "false"
-    else
+    if ! printf '%s\n' "$ALLOWED_USERS" | grep -Fxq -- "$uid_short"; then
         if [ "$HIDE_FILTERED_USERS" = "true" ]; then
-            set_user_account_config "$username" "" "true"
+            if ! set_user_account_config "$username" "" "true"; then
+                log err "Konnte AccountsService-Eintrag fuer $username nicht schreiben"
+                ERRORS=$((ERRORS + 1))
+            fi
         fi
+        return 0
+    fi
+
+    escaped_uid=$(ldap_escape "$uid_short")
+    if ! photo_b64=$(ldap_query "(uid=$escaped_uid)" jpegPhoto | awk '
+        /^jpegPhoto:: / { print substr($0, 13); flag = 1; next }
+        /^ / && flag { print substr($0, 2); next }
+        { flag = 0 }
+    ' | tr -d '\n'); then
+        log err "jpegPhoto-Abfrage fuer $username fehlgeschlagen"
+        ERRORS=$((ERRORS + 1))
+        return 0
+    fi
+
+    if [ -n "$photo_b64" ]; then
+        if write_icon "$username" "$photo_b64"; then
+            target_icon="$ICON_DIR/$username"
+        else
+            ERRORS=$((ERRORS + 1))
+        fi
+    fi
+
+    if ! set_user_account_config "$username" "$target_icon" "false"; then
+        log err "Konnte AccountsService-Eintrag fuer $username nicht schreiben"
+        ERRORS=$((ERRORS + 1))
     fi
 }
 
 if [ "$ONLY_LOCAL_HOMES" = "true" ]; then
-    for USER_HOME in /home/*; do
+    shopt -s nullglob
+    for USER_HOME in "$HOME_ROOT"/*; do
         [ -d "$USER_HOME" ] || continue
-        USERNAME=$(basename "$USER_HOME")
-        id "$USERNAME" &>/dev/null || continue
+        USERNAME=${USER_HOME##*/}
+        "$ID_BIN" "$USERNAME" >/dev/null 2>&1 || continue
         sync_user_avatar "$USERNAME"
     done
 else
-    for UID_ENTRY in $ALLOWED_USERS; do
-        id "$UID_ENTRY" &>/dev/null || continue
+    while IFS= read -r UID_ENTRY; do
+        [ -n "$UID_ENTRY" ] || continue
+        "$ID_BIN" "$UID_ENTRY" >/dev/null 2>&1 || continue
         sync_user_avatar "$UID_ENTRY"
-    done
+    done <<< "$ALLOWED_USERS"
 fi
+
+if [ "$ERRORS" -gt 0 ]; then
+    log err "Sync mit $ERRORS Fehlern beendet"
+    exit 1
+fi
+
+log info "Sync erfolgreich beendet"

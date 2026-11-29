@@ -1,3 +1,4 @@
 usr/bin/sync-gdm-avatars-from-nubus usr/bin
+usr/share/pam-configs/nubus-gdm-avatars usr/share/pam-configs
 etc/nubus-gdm-avatars/config.conf etc/nubus-gdm-avatars
 etc/dconf/db/gdm.d/99-nubus-gdm-avatars etc/dconf/db/gdm.d
