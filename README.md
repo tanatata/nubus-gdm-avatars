@@ -8,15 +8,18 @@ Synchronisiert LDAP-Profilbilder (`jpegPhoto`) aus Univention Nubus in den Ubunt
 - `/etc/dconf/db/gdm.d/99-nubus-gdm-avatars`: Aktiviert die Benutzerliste im GDM3
 - `/usr/lib/systemd/system/nubus-gdm-avatars.service` & `.timer`: Automatischer Abgleich
 
+## Voraussetzungen
+Für den LDAP-Zugriff werden `sssd`, `ldap-utils`, `dconf-cli` und `/etc/machine.secret` benötigt. Letzteres wird von `univention-domain-join-cli` erzeugt. Das Paket ist deshalb als `Recommends` markiert und muss gegebenenfalls aus dem internen Repository installiert werden.
+
 ## Paket selbst bauen
 ```bash
 sudo apt install build-essential debhelper
-dpkg-buildpackage -b -us -uc
+dpkg-buildpackage -us -uc
 ```
 
-Das erzeugt `../nubus-gdm-avatars_1.1.0-1_all.deb`.
+Das erzeugt unter anderem `../nubus-gdm-avatars_1.1.0_all.deb`.
 
 ## Installation
 ```bash
-sudo apt install ../nubus-gdm-avatars_1.1.0-1_all.deb
+sudo apt install ../nubus-gdm-avatars_1.1.0_all.deb
 ```

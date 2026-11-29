@@ -1,9 +1,9 @@
-nubus-gdm-avatars (1.1.0-1) resolute; urgency=medium
+nubus-gdm-avatars (1.1.0) resolute; urgency=medium
 
-  * Convert repository to a Debian source package.
-  * Use the existing /etc/machine.secret created by
-    univention-domain-join.
-  * Add systemd service sandboxing.
-  * Add lintian and dpkg-buildpackage validation support.
+  * Convert the repository to a native Debian source package.
+  * Switch to a debhelper-compatible source layout and drop the legacy
+    dpkg-deb build script.
+  * Read LDAP settings from sssd.conf and the bind password from
+    /etc/machine.secret created by univention-domain-join-cli.
 
- -- Admin <admin@example.local>  Sun, 29 Nov 2026 17:15:00 +0000
+ -- tanatata <30723010+tanatata@users.noreply.github.com>  Sun, 29 Nov 2026 18:23:15 +0100
