@@ -5,6 +5,6 @@ nubus-gdm-avatars (1.1.0) resolute; urgency=medium
     dpkg-deb build script.
   * Read LDAP settings from sssd.conf and the bind password from
     /etc/machine.secret created during the domain join.
-  * Require univention-domain-join as a runtime dependency.
+  * Require univention-domain-join-cli as a runtime dependency.
 
- -- tanatata <30723010+tanatata@users.noreply.github.com>  Sun, 29 Nov 2026 18:24:42 +0100
+ -- tanatata <30723010+tanatata@users.noreply.github.com>  Sun, 29 Nov 2026 18:26:33 +0100
