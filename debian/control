@@ -9,11 +9,11 @@ Homepage: https://github.com/tanatata/nubus-gdm-avatars
 
 Package: nubus-gdm-avatars
 Architecture: all
-Depends: ldap-utils, dconf-cli, sssd, ${misc:Depends}
-Recommends: univention-domain-join-cli
+Depends: ldap-utils, dconf-cli, sssd, univention-domain-join, ${misc:Depends}
 Description: Sync Univention Nubus LDAP jpegPhoto avatars to Ubuntu GDM3
  Synchronizes LDAP jpegPhoto profile images from Univention Nubus into
  the Ubuntu AccountsService.  It also hides filtered accounts in GDM3.
  .
  LDAP connection details are read from sssd.conf and the bind password
- from /etc/machine.secret, which is created by univention-domain-join-cli.
+ from /etc/machine.secret, which is created during the domain join by
+ univention-domain-join.

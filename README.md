@@ -9,7 +9,13 @@ Synchronisiert LDAP-Profilbilder (`jpegPhoto`) aus Univention Nubus in den Ubunt
 - `/usr/lib/systemd/system/nubus-gdm-avatars.service` & `.timer`: Automatischer Abgleich
 
 ## Voraussetzungen
-Für den LDAP-Zugriff werden `sssd`, `ldap-utils`, `dconf-cli` und `/etc/machine.secret` benötigt. Letzteres wird von `univention-domain-join-cli` erzeugt. Das Paket ist deshalb als `Recommends` markiert und muss gegebenenfalls aus dem internen Repository installiert werden.
+Für den LDAP-Zugriff werden `sssd`, `ldap-utils`, `dconf-cli` und `/etc/machine.secret` benötigt. Letzteres wird während der Domain-Anmeldung durch `univention-domain-join` erzeugt. Das Paket ist daher eine harte Abhängigkeit und wird aus dem [Univention-PPA](https://launchpad.net/~univention-dev/+archive/ubuntu/ppa) bzw. dem Repository [univention-domain-join](https://github.com/univention/univention-domain-join) installiert:
+
+```bash
+sudo add-apt-repository ppa:univention-dev/ppa
+sudo apt update
+sudo apt install univention-domain-join
+```
 
 ## Paket selbst bauen
 ```bash
