@@ -1,0 +1,13 @@
+# dpkg-buildpackage / debhelper artifacts
+*.deb
+*.changes
+*.buildinfo
+*.dsc
+*.tar.*
+/debian/files
+/debian/*.substvars
+/debian/.debhelper/
+/debian/*.debhelper.log
+/debian/nubus-gdm-avatars/
+/.pc/
+/dist/

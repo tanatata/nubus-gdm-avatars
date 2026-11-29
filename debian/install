@@ -1,0 +1,3 @@
+usr/bin/sync-gdm-avatars-from-nubus usr/bin
+etc/nubus-gdm-avatars/config.conf etc/nubus-gdm-avatars
+etc/dconf/db/gdm.d/99-nubus-gdm-avatars etc/dconf/db/gdm.d
