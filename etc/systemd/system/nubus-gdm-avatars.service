@@ -1,0 +1,8 @@
+[Unit]
+Description=Sync Univention Nubus LDAP jpegPhoto to Ubuntu AccountsService
+After=network-online.target sssd.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/sync-gdm-avatars-from-nubus

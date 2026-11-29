@@ -1,0 +1,97 @@
+#!/bin/bash
+
+CONFIG_FILE="/etc/nubus-gdm-avatars/config.conf"
+SSSD_CONF="/etc/sssd/sssd.conf"
+BIND_PW_FILE="/etc/machine.secret"
+
+# Standardwerte
+LDAP_USER_FILTER="(&(objectClass=posixAccount)(uid=*)(!(uid=*$))(!(uid=nobody))(!(uid=Administrator)))"
+HIDE_FILTERED_USERS="true"
+ONLY_LOCAL_HOMES="true"
+
+if [ -f "$CONFIG_FILE" ]; then
+    # shellcheck disable=SC1090
+    source "$CONFIG_FILE"
+fi
+
+# Verbindungsdaten aus sssd.conf auslesen
+LDAP_URI=$(grep -m1 '^ldap_uri' "$SSSD_CONF" 2>/dev/null | awk -F'=' '{print $2}' | tr -d ' ')
+LDAP_BASE=$(grep -m1 '^ldap_search_base' "$SSSD_CONF" 2>/dev/null | awk -F'=' '{print $2}' | tr -d ' ')
+BIND_DN=$(grep -m1 '^ldap_default_bind_dn' "$SSSD_CONF" 2>/dev/null | awk -F'=' '{print $2}' | tr -d ' ')
+
+if [ -z "$LDAP_URI" ] || [ -z "$LDAP_BASE" ] || [ -z "$BIND_DN" ] || [ ! -f "$BIND_PW_FILE" ]; then
+    exit 1
+fi
+
+ICON_DIR="/var/lib/AccountsService/icons"
+USER_DIR="/var/lib/AccountsService/users"
+mkdir -p "$ICON_DIR" "$USER_DIR"
+
+# Erlaubte Benutzer aus dem LDAP gemäß Filter abrufen
+ALLOWED_USERS=$(ldapsearch -x -LLL -H "$LDAP_URI" -D "$BIND_DN" -y "$BIND_PW_FILE" \
+    -b "$LDAP_BASE" "$LDAP_USER_FILTER" uid 2>/dev/null | \
+    awk '/^uid: / {print $2}')
+
+set_user_account_config() {
+    local username="$1"
+    local icon_path="$2"
+    local system_account="$3"
+    local user_conf="$USER_DIR/$username"
+
+    if [ -f "$user_conf" ]; then
+        sed -i '/^Icon=/d' "$user_conf"
+        sed -i '/^SystemAccount=/d' "$user_conf"
+        if ! grep -q '^\[User\]' "$user_conf"; then
+            echo -e "\n[User]" >> "$user_conf"
+        fi
+        sed -i "/^\[User\]/a SystemAccount=$system_account" "$user_conf"
+        if [ -n "$icon_path" ]; then
+            sed -i "/^\[User\]/a Icon=$icon_path" "$user_conf"
+        fi
+    else
+        {
+            echo "[User]"
+            [ -n "$icon_path" ] && echo "Icon=$icon_path"
+            echo "SystemAccount=$system_account"
+        } > "$user_conf"
+    fi
+    chmod 644 "$user_conf"
+}
+
+sync_user_avatar() {
+    local username="$1"
+    local uid_short="${username%%@*}"
+
+    # Prüfen, ob Benutzer im LDAP-Filter erlaubt ist
+    if echo "$ALLOWED_USERS" | grep -Fxq "$uid_short"; then
+        PHOTO_B64=$(ldapsearch -x -H "$LDAP_URI" -D "$BIND_DN" -y "$BIND_PW_FILE" \
+            -b "$LDAP_BASE" "(uid=$uid_short)" jpegPhoto 2>/dev/null | \
+            awk '/^jpegPhoto:: / {print substr($0, 13); flag=1; next} /^ / && flag {print substr($0, 2); next} {flag=0}' | tr -d '\n')
+
+        TARGET_ICON=""
+        if [ -n "$PHOTO_B64" ]; then
+            TARGET_ICON="$ICON_DIR/$username"
+            echo "$PHOTO_B64" | base64 -d > "$TARGET_ICON"
+            chmod 644 "$TARGET_ICON"
+        fi
+        set_user_account_config "$username" "$TARGET_ICON" "false"
+    else
+        if [ "$HIDE_FILTERED_USERS" = "true" ]; then
+            set_user_account_config "$username" "" "true"
+        fi
+    fi
+}
+
+if [ "$ONLY_LOCAL_HOMES" = "true" ]; then
+    for USER_HOME in /home/*; do
+        [ -d "$USER_HOME" ] || continue
+        USERNAME=$(basename "$USER_HOME")
+        id "$USERNAME" &>/dev/null || continue
+        sync_user_avatar "$USERNAME"
+    done
+else
+    for UID_ENTRY in $ALLOWED_USERS; do
+        id "$UID_ENTRY" &>/dev/null || continue
+        sync_user_avatar "$UID_ENTRY"
+    done
+fi

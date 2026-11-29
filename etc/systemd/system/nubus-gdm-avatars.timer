@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly sync of Univention Nubus LDAP avatars
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

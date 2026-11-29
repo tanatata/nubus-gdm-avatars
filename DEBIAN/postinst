@@ -1,0 +1,21 @@
+#!/bin/bash
+set -e
+
+PAM_FILE="/etc/pam.d/common-session"
+PAM_LINE="session optional pam_exec.so /usr/local/bin/sync-gdm-avatars-from-nubus"
+
+if [ -f "$PAM_FILE" ] && ! grep -Fq "/usr/local/bin/sync-gdm-avatars-from-nubus" "$PAM_FILE"; then
+    echo "$PAM_LINE" >> "$PAM_FILE"
+fi
+
+if command -v dconf >/dev/null 2>&1; then
+    dconf update || true
+fi
+
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload || true
+    systemctl enable --now nubus-gdm-avatars.timer || true
+    systemctl start nubus-gdm-avatars.service || true
+fi
+
+exit 0
