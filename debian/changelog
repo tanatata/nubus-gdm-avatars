@@ -1,0 +1,10 @@
+nubus-gdm-avatars (1.1.0) resolute; urgency=medium
+
+  * Convert the repository to a native Debian source package.
+  * Switch to a debhelper-compatible source layout and drop the legacy
+    dpkg-deb build script.
+  * Read LDAP settings from sssd.conf and the bind password from
+    /etc/machine.secret created during the domain join.
+  * Require univention-domain-join-cli as a runtime dependency.
+
+ -- tanatata <30723010+tanatata@users.noreply.github.com>  Sun, 29 Nov 2026 18:26:33 +0100
