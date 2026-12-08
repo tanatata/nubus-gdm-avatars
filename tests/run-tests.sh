@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-WORK=$(mktemp -d /tmp/opencode/nubus-tests.XXXXXX)
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/nubus-tests.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 
 mkdir -p "$WORK"/{etc,icons,users,bin} "$WORK/home"/{alice,bob,carol}
@@ -52,6 +52,9 @@ if [ "${NUBUS_FAKE_LDAP_FAIL:-0}" = "1" ]; then
     exit 1
 fi
 
+# Filter fuer spaetere Pruefungen mitschreiben
+printf '%s\n' "$filter" >> "${NUBUS_FAKE_LDAP_FILTER_LOG:-/dev/null}"
+
 case "$attribute" in
     uid)
         printf 'dn: cn=alice,dc=example,dc=test\nuid: alice\n\n'
@@ -85,7 +88,7 @@ printf '[User]\nIcon=/old/icon\nLanguage=de_DE.UTF-8\n' > "$WORK/users/carol"
 
 run_sync() {
     env \
-        NUBUS_CONFIG_FILE="$WORK/etc/config.conf" \
+        NUBUS_CONFIG_FILE="${1:-$WORK/etc/config.conf}" \
         NUBUS_SSSD_CONF="$WORK/etc/sssd.conf" \
         NUBUS_BIND_PW_FILE="$WORK/etc/machine.secret" \
         NUBUS_ICON_DIR="$WORK/icons" \
@@ -95,9 +98,27 @@ run_sync() {
         NUBUS_ID="$WORK/bin/id" \
         NUBUS_LOGGER="$WORK/bin/logger" \
         NUBUS_BASE64="$(command -v base64)" \
+        NUBUS_FAKE_LDAP_FILTER_LOG="$WORK/filter.log" \
         "$ROOT/usr/bin/sync-gdm-avatars-from-nubus"
 }
 
+run_sync
+
+# Standardfilter aus der ausgelieferten Konfiguration: Mitglieder von
+# "Domain Users" mit aufgeloestem %LDAP_BASE%-Platzhalter.
+: > "$WORK/filter.log"
+run_sync "$ROOT/etc/nubus-gdm-avatars/config.conf"
+if ! grep -Fq 'memberOf=cn=Domain Users,cn=groups,dc=example,dc=test' "$WORK/filter.log"; then
+    echo "Domain-Users-Filter wurde nicht korrekt aufgebaut:" >&2
+    cat "$WORK/filter.log" >&2
+    exit 1
+fi
+if grep -Fq '%LDAP_BASE%' "$WORK/filter.log"; then
+    echo "LDAP_BASE-Platzhalter wurde nicht ersetzt" >&2
+    exit 1
+fi
+
+# Zurueck auf die einfache Testkonfiguration fuer die restlichen Pruefungen.
 run_sync
 
 [ "$(cat "$WORK/icons/alice")" = "hello world" ]

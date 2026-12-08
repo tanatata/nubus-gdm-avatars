@@ -1,0 +1,3 @@
+Tests: sync
+Depends: bash, coreutils, grep, mawk | gawk, sed
+Restrictions: allow-stderr

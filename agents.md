@@ -1,24 +1,94 @@
 # Agents Instructions & Guidelines: nubus-gdm-avatars
 
-This file provides guidelines and context for AI agents working with the `nubus-gdm-avatars` package.
+This file provides context and rules for AI agents working with the
+`nubus-gdm-avatars` package. Read it first and keep it up to date.
 
-## Package Overview
+## Objective
 
-`nubus-gdm-avatars` is a Debian package designed to synchronize LDAP profile pictures (`jpegPhoto`) from Univention Nubus into the Ubuntu AccountsService (for Ubuntu 26.04 Desktop / GDM3). It also filters out unwanted accounts (such as machine accounts ending with `$`) from the GDM login list. It reuses the LDAP and SSSD configuration established by `univention-domain-join` without requiring any separate LDAP configuration.
+`nubus-gdm-avatars` synchronizes LDAP profile pictures (`jpegPhoto`) from
+Univention Nubus (UCS and Nubus on Kubernetes) into the Ubuntu AccountsService
+so that GDM3 on Ubuntu 26.04 Desktop shows avatars, and it hides accounts that
+must not appear on the login screen (machine accounts ending in `$`, `nobody`,
+`Administrator`, non-members of the configured group).
 
-## Core Components
+## Design decisions (do not regress)
 
-- `/usr/bin/sync-gdm-avatars-from-nubus`: Core synchronization script.
-- `/etc/nubus-gdm-avatars/config.conf`: Configuration file for LDAP filtering and sync options (defaulting to members of group "Domain Users" via `memberOf`, excluding machine/system accounts). Registered as a dpkg `conffile` so administrator modifications are preserved across package upgrades.
-- `/etc/dconf/db/gdm.d/99-nubus-gdm-avatars`: dconf configuration enabling user list in GDM3.
-- `/usr/share/pam-configs/nubus-gdm-avatars`: PAM module integration triggering sync upon interactive login.
-- `/usr/lib/systemd/system/nubus-gdm-avatars.service` & `.timer`: Systemd timer/service for automated periodic synchronization.
+- **No own LDAP configuration.** LDAP URI, search base and bind DN are read
+  from `/etc/sssd/sssd.conf`; the bind password comes from
+  `/etc/machine.secret`. Both are created by `univention-domain-join-cli`
+  (hard runtime dependency). Never introduce a separate LDAP server/credential
+  configuration.
+- **Default user selection:** members of `cn=Domain Users,cn=groups,<base>`
+  via the LDAP `memberOf` attribute. `memberOf` is a standard attribute in
+  Univention Nubus on both UCS and Kubernetes.
+- **`%LDAP_BASE%` placeholder:** the shipped filter uses `%LDAP_BASE%`, which
+  the script replaces with the search base from `sssd.conf` *after* sourcing
+  the config. Do not reintroduce shell variables such as `$LDAP_BASE` in
+  `config.conf` – they would expand to an empty string when sourced.
+- **Configuration is a conffile:** `/etc/nubus-gdm-avatars/config.conf` lives
+  under `/etc`, so debhelper registers it automatically. Administrator edits
+  survive upgrades. Do not add a manual `debian/conffiles` (it causes a
+  duplicate-conffile warning).
+- **Sync triggers:** once at install (`postinst`), one minute after boot and
+  hourly via `nubus-gdm-avatars.timer`, and at interactive PAM login via
+  `/usr/share/pam-configs/nubus-gdm-avatars`.
+- **AccountsService output:** icons in
+  `/var/lib/AccountsService/icons/<user>`, `Icon=` and `SystemAccount=` in
+  `/var/lib/AccountsService/users/<user>`. Writes are atomic (temp file +
+  rename), files end up mode 0644.
 
-## Development & Testing
+## Core components
 
-- **Tests**: Located in `tests/run-tests.sh`. Can be run with `./tests/run-tests.sh` inside the package directory.
-- **Package Building**: Standard Debian packaging (`dpkg-buildpackage -us -uc`).
+- `usr/bin/sync-gdm-avatars-from-nubus`: sync script (bash, `set -euo pipefail`).
+  All paths and helper binaries can be overridden with `NUBUS_*` environment
+  variables for testing.
+- `etc/nubus-gdm-avatars/config.conf`: `LDAP_USER_FILTER`,
+  `HIDE_FILTERED_USERS`, `ONLY_LOCAL_HOMES`.
+- `etc/dconf/db/gdm.d/99-nubus-gdm-avatars`: enables the GDM user list
+  (`disable-user-list=false`), compiled with `dconf update` in maintainer
+  scripts.
+- `usr/share/pam-configs/nubus-gdm-avatars`: PAM profile (managed with
+  `pam-auth-update --package`).
+- `debian/nubus-gdm-avatars.service` + `.timer`: hardened oneshot service
+  (`ProtectSystem=strict`, `ProtectHome=true`, empty capability set,
+  `SystemCallFilter=@system-service`, `ReadWritePaths=/var/lib/AccountsService`).
+
+## Packaging (Debian + Ubuntu best practices)
+
+- Native source format `3.0 (native)`, debhelper compat 13,
+  `Rules-Requires-Root: no`, `Standards-Version: 4.7.4`,
+  `Testsuite: autopkgtest`.
+- Target platform: Ubuntu 26.04 (`resolute`), GDM3 desktop; `gdm3` is a
+  Recommends, not a hard dependency.
+- Maintainer scripts are idempotent and only act on `configure` (postinst) or
+  `remove`/`purge` (postrm).
+- `debian/tests/control` + `debian/tests/sync` run the mock suite as
+  autopkgtest.
+- Build artifacts are ignored via `.gitignore`; never commit them.
+
+## Tests
+
+- `./tests/run-tests.sh` – self-contained suite with mocked `ldapsearch`, `id`,
+  `logger`; covers avatar writing, filtering, stale icon removal, LDAP
+  failure, missing `sssd.conf`, and the Domain Users filter incl.
+  `%LDAP_BASE%` substitution. Use `TMPDIR` to relocate its work directory.
+- Always run the tests before committing. A full `dpkg-buildpackage -us -uc -b`
+  must complete without warnings.
+
+## Release process
+
+- Bump `debian/changelog` (native versioning, e.g. `1.3.1`).
+- `.github/workflows/release-deb.yml` builds on a published GitHub release in
+  an `ubuntu:26.04` container: installs tooling (including Node.js for
+  JavaScript actions), runs the tests, builds the `.deb`, runs lintian
+  (`--fail-on error`), uploads it as a workflow artifact and attaches it to the
+  release. `workflow_dispatch` allows manual test builds.
+- Pushing code alone does not publish anything; a GitHub release is required.
 
 ## Rules for Agents
-1. Maintain this `agents.md` file whenever significant changes or additions are made to the package.
-2. Ensure tests pass before finalizing changes.
+
+1. Keep this `agents.md` current when architecture, config or release
+   behaviour changes.
+2. Preserve administrator configuration (conffile semantics) and the
+   "no separate LDAP configuration" design.
+3. Run `./tests/run-tests.sh` and a package build before finalizing changes.

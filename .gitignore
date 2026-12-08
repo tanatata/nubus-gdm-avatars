@@ -1,4 +1,4 @@
-# dpkg-buildpackage / debhelper artifacts
+# Verzeichnis fuer debhelper-/dpkg-buildpackage-Artefakte
 *.deb
 *.changes
 *.buildinfo
@@ -8,6 +8,8 @@
 /debian/*.substvars
 /debian/.debhelper/
 /debian/*.debhelper.log
+/debian/*.debhelper
+/debian/debhelper-build-stamp
 /debian/nubus-gdm-avatars/
 /.pc/
 /dist/

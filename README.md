@@ -29,10 +29,10 @@ Benutzer, die nicht dem Filter entsprechen, werden mit `SystemAccount=true` im G
 
 ## Konfiguration und Filterung
 
-Die Konfigurationsdatei liegt unter `/etc/nubus-gdm-avatars/config.conf` und ist als Debian-Konfigurationsdatei (`conffiles`) registriert, sodass benutzerdefinierte Anpassungen bei Paket-Updates erhalten bleiben.
+Die Konfigurationsdatei liegt unter `/etc/nubus-gdm-avatars/config.conf`. Dateien unter `/etc` werden von debhelper automatisch als Debian-Konfigurationsdateien registriert, sodass benutzerdefinierte Anpassungen bei Paket-Updates erhalten bleiben.
 
-- `LDAP_USER_FILTER`: LDAP-Filter zur Auswahl der Benutzer, die synchronisiert und angezeigt werden sollen. Standardmäßig werden Mitglieder der Gruppe "Domain Users" (unter Verwendung des LDAP-Attributs `memberOf`) sowie Konten ohne Rechnerendung (`$`) und ohne Systemkonten ausgewählt:
-  `LDAP_USER_FILTER="(&(objectClass=posixAccount)(uid=*)(memberOf=cn=Domain Users,cn=groups,\$LDAP_BASE)(!(uid=*$))(!(uid=nobody))(!(uid=Administrator)))"`
+- `LDAP_USER_FILTER`: LDAP-Filter zur Auswahl der Benutzer, die synchronisiert und angezeigt werden sollen. Standardmäßig werden Mitglieder der Gruppe "Domain Users" (unter Verwendung des LDAP-Attributs `memberOf`) sowie Konten ohne Rechnerendung (`$`) und ohne Systemkonten ausgewählt. Der Platzhalter `%LDAP_BASE%` wird zur Laufzeit durch die LDAP-Suchbasis aus `/etc/sssd/sssd.conf` ersetzt:
+  `LDAP_USER_FILTER="(&(objectClass=posixAccount)(uid=*)(memberOf=cn=Domain Users,cn=groups,%LDAP_BASE%)(!(uid=*$))(!(uid=nobody))(!(uid=Administrator)))"`
 - `HIDE_FILTERED_USERS`: `true` setzt `SystemAccount=true` für herausgefilterte lokale Konten.
 - `ONLY_LOCAL_HOMES`: `true` verarbeitet nur Konten mit einem Verzeichnis unter `/home`.
 
@@ -70,11 +70,11 @@ sudo apt install build-essential debhelper
 dpkg-buildpackage -us -uc
 ```
 
-Das erzeugt unter anderem `../nubus-gdm-avatars_1.2.0_all.deb`.
+Das erzeugt unter anderem `../nubus-gdm-avatars_1.3.1_all.deb`.
 
 ## Installation
 ```bash
-sudo apt install ../nubus-gdm-avatars_1.2.0_all.deb
+sudo apt install ../nubus-gdm-avatars_1.3.1_all.deb
 ```
 
 ## Tests

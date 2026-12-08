@@ -1,0 +1,6 @@
+#!/bin/sh
+# autopkgtest entry point: run the self-contained mock test suite.
+set -e
+
+cd "$(dirname "$0")/../.."
+exec ./tests/run-tests.sh

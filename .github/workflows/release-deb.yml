@@ -3,44 +3,66 @@ name: Build Ubuntu 26.04 Package
 on:
   release:
     types: [published]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
   build-deb:
+    name: Build .deb on Ubuntu 26.04
     runs-on: ubuntu-latest
     container:
       image: ubuntu:26.04
 
     steps:
-      - name: Build-Tools und Git installieren
+      # JavaScript-Actions (checkout, gh-release) benoetigen Node.js im Container.
+      - name: Build-Tools und Node.js installieren
         run: |
           apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y \
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             git \
             ca-certificates \
+            nodejs \
             build-essential \
             devscripts \
-            debhelper
+            debhelper \
+            dpkg-dev \
+            fakeroot \
+            lintian
 
       - name: Repository auschecken
         uses: actions/checkout@v4
 
-      - name: Build-Abhängigkeiten installieren
+      - name: Build-Abhaengigkeiten installieren
         run: |
-          apt-get update
           DEBIAN_FRONTEND=noninteractive mk-build-deps \
             --install \
             --remove \
             --tool "apt-get -o Debug::pkgProblemResolver=yes --no-install-recommends -y" \
             debian/control
 
-      - name: Debian-Paket bauen
-        run: |
-          dpkg-buildpackage -us -uc -b
+      - name: Tests ausfuehren
+        run: ./tests/run-tests.sh
 
-      - name: Gebaute .deb-Dateien an das Release anhängen
+      - name: Debian-Paket bauen
+        run: dpkg-buildpackage -us -uc -b
+
+      - name: Paket pruefen (lintian)
+        run: lintian --fail-on error ../nubus-gdm-avatars_*_all.deb
+
+      - name: Gebaute .deb-Dateien als Artifact sichern
+        uses: actions/upload-artifact@v4
+        with:
+          name: nubus-gdm-avatars-ubuntu-26.04
+          path: ../*.deb
+          if-no-files-found: error
+
+      - name: Gebaute .deb-Dateien an das Release anhaengen
+        if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
-          files: ../*.deb
+          files: |
+            ../*.deb
+            ../*.buildinfo
+            ../*.changes

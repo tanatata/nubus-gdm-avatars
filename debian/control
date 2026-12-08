@@ -5,6 +5,7 @@ Maintainer: tanatata <30723010+tanatata@users.noreply.github.com>
 Build-Depends: debhelper-compat (= 13)
 Rules-Requires-Root: no
 Standards-Version: 4.7.4
+Testsuite: autopkgtest
 Homepage: https://github.com/tanatata/nubus-gdm-avatars
 
 Package: nubus-gdm-avatars

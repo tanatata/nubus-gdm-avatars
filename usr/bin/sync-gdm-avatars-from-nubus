@@ -15,8 +15,9 @@ ID_BIN="${NUBUS_ID:-id}"
 LOGGER_BIN="${NUBUS_LOGGER:-logger}"
 BASE64_BIN="${NUBUS_BASE64:-base64}"
 
-# Standardwerte
-LDAP_USER_FILTER="(&(objectClass=posixAccount)(uid=*)(!(uid=*$))(!(uid=nobody))(!(uid=Administrator)))"
+# Standardwerte. %LDAP_BASE% wird nach dem Einlesen der SSSD-Konfiguration
+# durch die tatsächliche LDAP-Suchbasis ersetzt.
+LDAP_USER_FILTER="(&(objectClass=posixAccount)(uid=*)(memberOf=cn=Domain Users,cn=groups,%LDAP_BASE%)(!(uid=*$))(!(uid=nobody))(!(uid=Administrator)))"
 HIDE_FILTERED_USERS="true"
 ONLY_LOCAL_HOMES="true"
 
@@ -137,6 +138,10 @@ if [ -z "$LDAP_URI" ] || [ -z "$LDAP_BASE" ] || [ -z "$BIND_DN" ] || [ ! -r "$BI
     log err "LDAP-Verbindungsdaten oder $BIND_PW_FILE fehlen"
     exit 1
 fi
+
+# Platzhalter %LDAP_BASE% in konfigurierten Filtern durch die Suchbasis aus
+# sssd.conf ersetzen, damit keine statische Domaenen-DN gepflegt werden muss.
+LDAP_USER_FILTER=${LDAP_USER_FILTER//%LDAP_BASE%/$LDAP_BASE}
 
 mkdir -p "$ICON_DIR" "$USER_DIR"
 
