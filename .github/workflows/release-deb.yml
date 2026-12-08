@@ -1,0 +1,46 @@
+name: Build Ubuntu 26.04 Package
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build-deb:
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:26.04
+
+    steps:
+      - name: Build-Tools und Git installieren
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            git \
+            ca-certificates \
+            build-essential \
+            devscripts \
+            debhelper
+
+      - name: Repository auschecken
+        uses: actions/checkout@v4
+
+      - name: Build-Abhängigkeiten installieren
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive mk-build-deps \
+            --install \
+            --remove \
+            --tool "apt-get -o Debug::pkgProblemResolver=yes --no-install-recommends -y" \
+            debian/control
+
+      - name: Debian-Paket bauen
+        run: |
+          dpkg-buildpackage -us -uc -b
+
+      - name: Gebaute .deb-Dateien an das Release anhängen
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ../*.deb

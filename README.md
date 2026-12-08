@@ -9,16 +9,9 @@ Synchronisiert LDAP-Profilbilder (`jpegPhoto`) aus Univention Nubus in den Ubunt
 - `/usr/share/pam-configs/nubus-gdm-avatars`: Löst einen Sync bei der Anmeldung aus
 - `/usr/lib/systemd/system/nubus-gdm-avatars.service` & `.timer`: Automatischer Abgleich
 
-## Voraussetzungen
-Für den LDAP-Zugriff werden `sssd`, `ldap-utils`, `dconf-cli`, `accountsservice` und `/etc/machine.secret` benötigt. Letzteres wird während der Domain-Anmeldung durch `univention-domain-join-cli` erzeugt. Das Paket ist daher eine harte Abhängigkeit und wird aus dem [Univention-PPA](https://launchpad.net/~univention-dev/+archive/ubuntu/ppa) bzw. dem Repository [univention-domain-join](https://github.com/univention/univention-domain-join) installiert:
+## Integration with univention-domain-join
 
-```bash
-sudo add-apt-repository ppa:univention-dev/ppa
-sudo apt update
-sudo apt install univention-domain-join-cli
-```
-
-`gdm3` wird empfohlen und ist auf Ubuntu 26.04 Desktop bereits enthalten.
+The package relies on the SSSD and LDAP configuration set up automatically by the `univention-domain-join` package (`/etc/sssd/sssd.conf` and `/etc/machine.secret`), avoiding the need for any separate or duplicate LDAP configuration.
 
 ## Funktionsweise
 Der Abgleich läuft:
@@ -34,12 +27,14 @@ Das Skript liest `ldap_uri`, `ldap_search_base` und `ldap_default_bind_dn` aus `
 
 Benutzer, die nicht dem Filter entsprechen, werden mit `SystemAccount=true` im GDM ausgeblendet. Der dconf-Eintrag `disable-user-list=false` wird bei Installation und Entfernung mit `dconf update` in die GDM-Datenbank übersetzt. Das PAM-Profil ist über `pam-auth-update` aktiviert und kann dort bei Bedarf deaktiviert werden.
 
-## Konfiguration
-`/etc/nubus-gdm-avatars/config.conf` (eine Konfigurationsdatei im dpkg-Konffile-Stil):
+## Konfiguration und Filterung
 
-- `LDAP_USER_FILTER`: LDAP-Filter für die im GDM anzuzeigenden Konten. Standardmäßig werden Rechnerkonten (`$`), `nobody` und `Administrator` ausgeschlossen.
+Die Konfigurationsdatei liegt unter `/etc/nubus-gdm-avatars/config.conf` und ist als Debian-Konfigurationsdatei (`conffiles`) registriert, sodass benutzerdefinierte Anpassungen bei Paket-Updates erhalten bleiben.
+
+- `LDAP_USER_FILTER`: LDAP-Filter zur Auswahl der Benutzer, die synchronisiert und angezeigt werden sollen. Standardmäßig werden Mitglieder der Gruppe "Domain Users" (unter Verwendung des LDAP-Attributs `memberOf`) sowie Konten ohne Rechnerendung (`$`) und ohne Systemkonten ausgewählt:
+  `LDAP_USER_FILTER="(&(objectClass=posixAccount)(uid=*)(memberOf=cn=Domain Users,cn=groups,\$LDAP_BASE)(!(uid=*$))(!(uid=nobody))(!(uid=Administrator)))"`
 - `HIDE_FILTERED_USERS`: `true` setzt `SystemAccount=true` für herausgefilterte lokale Konten.
-- `ONLY_LOCAL_HOMES`: `true` verarbeitet nur Konten mit einem Verzeichnis unter `/home`; `false` verarbeitet alle erlaubten LDAP-Konten.
+- `ONLY_LOCAL_HOMES`: `true` verarbeitet nur Konten mit einem Verzeichnis unter `/home`.
 
 ## Prüfen
 ```bash
