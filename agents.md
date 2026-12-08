@@ -49,6 +49,8 @@ must not appear on the login screen (machine accounts ending in `$`, `nobody`,
   scripts.
 - `usr/share/pam-configs/nubus-gdm-avatars`: PAM profile (managed with
   `pam-auth-update --package`).
+- `debian/sync-gdm-avatars-from-nubus.8` (+ `debian/nubus-gdm-avatars.manpages`):
+  manual page, keeps lintian's `no-manual-page` warning away.
 - `debian/nubus-gdm-avatars.service` + `.timer`: hardened oneshot service
   (`ProtectSystem=strict`, `ProtectHome=true`, empty capability set,
   `SystemCallFilter=@system-service`, `ReadWritePaths=/var/lib/AccountsService`).

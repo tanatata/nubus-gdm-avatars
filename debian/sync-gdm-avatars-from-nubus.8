@@ -1,0 +1,82 @@
+.TH SYNC\-GDM\-AVATARS\-FROM\-NUBUS 8 "2026-12-08" "nubus-gdm-avatars" "System Administration"
+.SH NAME
+sync\-gdm\-avatars\-from\-nubus \- synchronize Univention Nubus LDAP avatars into the Ubuntu AccountsService
+.SH SYNOPSIS
+.B sync\-gdm\-avatars\-from\-nubus
+.SH DESCRIPTION
+.B sync\-gdm\-avatars\-from\-nubus
+reads the LDAP connection settings from
+.IR /etc/sssd/sssd.conf
+and the bind password from
+.IR /etc/machine.secret ,
+queries the LDAP directory for user accounts matching
+.BR LDAP_USER_FILTER ,
+and writes the respective
+.I jpegPhoto
+attribute as an avatar to
+.IR /var/lib/AccountsService/icons/ .
+It also updates
+.I Icon=
+and
+.I SystemAccount=
+in the matching files below
+.IR /var/lib/AccountsService/users/ .
+.PP
+Accounts that do not match the filter, for example machine accounts ending in
+.BR $ ,
+.BR nobody ,
+or
+.BR Administrator ,
+can be hidden from the GDM login screen by setting
+.B HIDE_FILTERED_USERS
+to
+.BR true .
+.PP
+The script is normally executed by
+.BR nubus\-gdm\-avatars.service
+via a systemd timer, once during package installation, and at interactive login
+through a PAM profile. It is not intended to be run interactively.
+.SH FILES
+.TP
+.I /etc/nubus\-gdm\-avatars/config.conf
+Configuration file providing
+.BR LDAP_USER_FILTER ,
+.BR HIDE_FILTERED_USERS ,
+and
+.BR ONLY_LOCAL_HOMES .
+The placeholder
+.B %LDAP_BASE%
+in the filter is replaced with the LDAP search base taken from
+.IR /etc/sssd/sssd.conf .
+Local changes to this file are preserved across package upgrades.
+.TP
+.I /etc/sssd/sssd.conf
+SSSD configuration created during the domain join. Provides
+.BR ldap_uri ,
+.BR ldap_search_base ,
+and
+.BR ldap_default_bind_dn .
+.TP
+.I /etc/machine.secret
+Password of the machine account, created during the domain join.
+.SH ENVIRONMENT
+All paths and helper binaries can be overridden for testing:
+.BR NUBUS_CONFIG_FILE ,
+.BR NUBUS_SSSD_CONF ,
+.BR NUBUS_BIND_PW_FILE ,
+.BR NUBUS_ICON_DIR ,
+.BR NUBUS_USER_DIR ,
+.BR NUBUS_HOME_ROOT ,
+.BR NUBUS_LDAPSEARCH ,
+.BR NUBUS_ID ,
+.BR NUBUS_LOGGER ,
+and
+.BR NUBUS_BASE64 .
+.SH EXIT STATUS
+The script exits with status 0 on success and with a non\-zero status if the
+SSSD configuration or machine secret is missing, the LDAP query fails, or any
+account could not be updated.
+.SH SEE ALSO
+.BR systemctl (1),
+.BR sssd.conf (5),
+.BR pam\-auth\-update (8)
