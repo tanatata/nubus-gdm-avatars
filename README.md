@@ -154,12 +154,12 @@ sudo apt install build-essential debhelper
 dpkg-buildpackage -us -uc
 ```
 
-This produces, among others, `../nubus-gdm-avatars_1.4.0_all.deb`.
+This produces, among others, `../nubus-gdm-avatars_0.9.0_all.deb`.
 
 ## Installation
 
 ```bash
-sudo apt install ../nubus-gdm-avatars_1.4.0_all.deb
+sudo apt install ../nubus-gdm-avatars_0.9.0_all.deb
 ```
 
 ## Tests

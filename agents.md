@@ -98,7 +98,7 @@ must not appear on the login screen (machine accounts ending in `$`, `nobody`,
 
 ## Release process
 
-- Bump `debian/changelog` (native versioning, e.g. `1.3.1`).
+- Bump `debian/changelog` (native versioning, e.g. `0.9.0`).
 - `.github/workflows/release-deb.yml` builds on a published GitHub release in
   an `ubuntu:26.04` container: installs tooling (including Node.js for
   JavaScript actions), runs the tests, builds the `.deb`, runs lintian
