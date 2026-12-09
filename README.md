@@ -13,6 +13,16 @@ SPDX-License-Identifier: GPL-2.0-or-later
 > **Maintenance notice:** This is a private side project and is not maintained.
 > There is no support, no guarantee of bug fixes or updates. Use at your own
 > risk, especially in production environments.
+>
+> [!NOTE]
+> **KI-Experiment:** Teile dieses Projekts dienen dazu, mit KI-generierten
+> Implementierungen zu experimentieren. Code, Dokumentation und Tests können
+> mit KI-Unterstützung entstanden sein und sollten vor einem produktiven
+> Einsatz unabhängig geprüft werden.
+>
+> **AI experiment:** Part of this project is an experiment with AI-generated
+> implementations. Code, documentation and tests may have been produced with
+> AI assistance and should be independently reviewed before production use.
 
 Synchronisiert LDAP-Profilbilder (`jpegPhoto`) aus Univention Nubus in den Ubuntu AccountsService (für Ubuntu 26.04 Desktop / GDM3) und filtert unerwünschte Konten (wie Rechnerkonten mit `$`) aus der Login-Liste.
 
