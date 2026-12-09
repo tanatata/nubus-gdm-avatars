@@ -3,6 +3,8 @@
 name: Build Ubuntu 26.04 Package
 
 on:
+  push:
+    branches: [main]
   release:
     types: [published]
   workflow_dispatch:
@@ -18,7 +20,8 @@ jobs:
       image: ubuntu:26.04
 
     steps:
-      # JavaScript-Actions (checkout, gh-release) benoetigen Node.js im Container.
+      # JavaScript-Actions (checkout, upload-artifact, gh-release) benoetigen
+      # Node.js im Container.
       - name: Build-Tools und Node.js installieren
         run: |
           apt-get update
@@ -51,17 +54,24 @@ jobs:
       - name: REUSE-Konformitaet pruefen
         run: reuse lint
 
+      # dpkg-buildpackage legt die Artefakte im Elternverzeichnis des
+      # Workspace ab. upload-artifact akzeptiert nur Pfade innerhalb des
+      # Workspace, daher werden sie anschliessend nach artifacts/ verschoben.
       - name: Debian-Paket bauen
-        run: dpkg-buildpackage -us -uc -b
+        run: |
+          dpkg-buildpackage -us -uc -b
+          rm -rf artifacts
+          mkdir -p artifacts
+          mv ../*.deb ../*.buildinfo ../*.changes artifacts/
 
       - name: Paket pruefen (lintian)
-        run: lintian --fail-on error ../nubus-gdm-avatars_*_all.deb
+        run: lintian --fail-on error artifacts/*.deb
 
       - name: Gebaute .deb-Dateien als Artifact sichern
         uses: actions/upload-artifact@v4
         with:
           name: nubus-gdm-avatars-ubuntu-26.04
-          path: ../*.deb
+          path: artifacts/
           if-no-files-found: error
 
       - name: Gebaute .deb-Dateien an das Release anhaengen
@@ -69,6 +79,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            ../*.deb
-            ../*.buildinfo
-            ../*.changes
+            artifacts/*.deb
+            artifacts/*.buildinfo
+            artifacts/*.changes

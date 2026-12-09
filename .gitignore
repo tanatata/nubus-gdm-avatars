@@ -13,5 +13,6 @@
 /debian/*.debhelper
 /debian/debhelper-build-stamp
 /debian/nubus-gdm-avatars/
+/artifacts/
 /.pc/
 /dist/
