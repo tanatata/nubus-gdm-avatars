@@ -4,6 +4,16 @@ SPDX-License-Identifier: GPL-2.0-or-later
 -->
 # nubus-gdm-avatars
 
+> [!WARNING]
+> **Wartungshinweis:** Dieses Projekt ist ein privates Nebenprojekt und wird
+> nicht gewartet. Es gibt keinen Support, keine Garantie auf Fehlerbehebungen
+> oder Updates. Die Nutzung erfolgt vollständig auf eigene Gefahr – insbesondere
+> in Produktivumgebungen.
+>
+> **Maintenance notice:** This is a private side project and is not maintained.
+> There is no support, no guarantee of bug fixes or updates. Use at your own
+> risk, especially in production environments.
+
 Synchronisiert LDAP-Profilbilder (`jpegPhoto`) aus Univention Nubus in den Ubuntu AccountsService (für Ubuntu 26.04 Desktop / GDM3) und filtert unerwünschte Konten (wie Rechnerkonten mit `$`) aus der Login-Liste.
 
 ## Komponenten
