@@ -58,28 +58,32 @@ jobs:
       # dpkg-buildpackage legt die Artefakte im Elternverzeichnis des
       # Workspace ab. upload-artifact akzeptiert nur Pfade innerhalb des
       # Workspace, daher werden sie anschliessend nach artifacts/ verschoben.
-      - name: Debian-Paket bauen
+      # Ohne -b baut dpkg-buildpackage sowohl das Quellpaket (.dsc,
+      # .tar.xz) als auch das Binaerpaket (.deb).
+      - name: Debian-Paket (Binär- und Quellpaket) bauen
         run: |
-          dpkg-buildpackage -us -uc -b
+          dpkg-buildpackage -us -uc
           rm -rf artifacts
           mkdir -p artifacts
-          mv ../*.deb ../*.buildinfo ../*.changes artifacts/
+          mv ../*.deb ../*.buildinfo ../*.changes ../*.dsc ../*.tar.* artifacts/
 
       - name: Paket pruefen (lintian)
         run: lintian --fail-on error artifacts/*.deb
 
-      - name: Gebaute .deb-Dateien als Artifact sichern
+      - name: Gebaute Pakete als Artifact sichern
         uses: actions/upload-artifact@v7
         with:
           name: nubus-gdm-avatars-ubuntu-26.04
           path: artifacts/
           if-no-files-found: error
 
-      - name: Gebaute .deb-Dateien an das Release anhaengen
+      - name: Gebaute Pakete an das Release anhaengen
         if: github.event_name == 'release'
         uses: softprops/action-gh-release@v3
         with:
           files: |
             artifacts/*.deb
+            artifacts/*.dsc
+            artifacts/*.tar.*
             artifacts/*.buildinfo
             artifacts/*.changes

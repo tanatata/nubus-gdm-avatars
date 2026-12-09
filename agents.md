@@ -101,10 +101,17 @@ must not appear on the login screen (machine accounts ending in `$`, `nobody`,
 - Bump `debian/changelog` (native versioning, e.g. `0.9.0`).
 - `.github/workflows/release-deb.yml` builds on a published GitHub release in
   an `ubuntu:26.04` container: installs tooling (including Node.js for
-  JavaScript actions), runs the tests, builds the `.deb`, runs lintian
-  (`--fail-on error`), uploads it as a workflow artifact and attaches it to the
-  release. `workflow_dispatch` allows manual test builds.
+  JavaScript actions), runs the tests, builds the Debian source package
+  (`.dsc`, `.tar.xz`) and the binary package (`.deb`), runs lintian
+  (`--fail-on error`), uploads everything as a workflow artifact and attaches
+  it to the release. `workflow_dispatch` allows manual test builds.
 - Pushing code alone does not publish anything; a GitHub release is required.
+- To publish: push the workflow/branch state to `main`, then create a tag and
+  release for that commit (e.g. `v0.9.0`). Publishing the release triggers the
+  workflow, which attaches the packages a few minutes later. The tag should
+  match the `debian/changelog` version; the workflow checks out the tag, so
+  the release assets are built from the tagged source.
+- Release assets are unsigned (`-us -uc`); there is no GPG signing key in CI.
 
 ## Rules for Agents
 

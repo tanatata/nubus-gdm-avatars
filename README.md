@@ -129,14 +129,16 @@ sudo ldapsearch -x -LLL \
 If the UCS environment requires StartTLS, add `-Z` to the `ldapsearch`
 invocation.
 
-## Prebuilt .deb packages
+## Prebuilt packages (binary and source)
 
 Prebuilt packages for Ubuntu 26.04 are built by GitHub Actions and can be
 found in two places:
 
 - **Releases:** <https://github.com/tanatata/nubus-gdm-avatars/releases>
-  – published releases contain the `.deb` as well as `.changes` and
-  `.buildinfo` for download.
+  – published releases contain the binary package (`.deb`) as well as the
+  Debian source package (`.dsc` and `.tar.xz`), plus `.changes` and
+  `.buildinfo`. GitHub additionally offers the repository snapshot as
+  "Source code (zip)" and "Source code (tar.gz)".
 - **Actions artifacts:**
   <https://github.com/tanatata/nubus-gdm-avatars/actions/workflows/release-deb.yml>
   – every build (including a merge to `main`) provides the package as the
