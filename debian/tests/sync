@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 tanatata
+# SPDX-License-Identifier: GPL-2.0-or-later
 # autopkgtest entry point: run the self-contained mock test suite.
 set -e
 

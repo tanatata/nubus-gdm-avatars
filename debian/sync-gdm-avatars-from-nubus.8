@@ -32,6 +32,27 @@ can be hidden from the GDM login screen by setting
 to
 .BR true .
 .PP
+Accounts that are no longer present in LDAP, or no longer match the filter, keep
+their files below
+.IR /var/lib/AccountsService/users/
+and
+.IR /var/lib/AccountsService/icons/ ;
+only the
+.I Icon=
+entry is removed, so GDM shows the default picture again. No files are
+deleted.
+.PP
+.B ONLY_LOCAL_HOMES
+selects the synchronization mode. With the default
+.BR true ,
+only accounts that have a home directory below
+.I /home
+are processed (users who have logged in at least once); logged-in accounts that
+do not match the filter are still updated. With
+.BR false ,
+all allowed LDAP accounts are processed in addition to logged-in accounts that
+do not match the filter.
+.PP
 The script is normally executed by
 .BR nubus\-gdm\-avatars.service
 via a systemd timer, once during package installation, and at interactive login

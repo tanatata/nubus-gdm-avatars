@@ -1,4 +1,9 @@
 #!/bin/bash
+# SPDX-FileCopyrightText: 2026 tanatata
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Synchronisiert LDAP-Profilbilder aus Univention Nubus in den
+# Ubuntu AccountsService (GDM3).
 set -euo pipefail
 umask 022
 
@@ -103,6 +108,21 @@ set_user_account_config() {
     mv -f "$tmp_conf" "$user_conf"
 }
 
+# Entfernt nur den Icon=-Eintrag aus einem AccountsService-Profil, ohne die
+# Datei selbst oder das Bild unter $ICON_DIR zu loeschen.
+remove_user_icon() {
+    local user_conf="$1"
+    local tmp_conf
+
+    tmp_conf=$(mktemp "${USER_DIR}/.$(basename "$user_conf").XXXXXX")
+    if ! awk '!/^Icon=/' "$user_conf" > "$tmp_conf"; then
+        rm -f "$tmp_conf"
+        return 1
+    fi
+    chmod 644 "$tmp_conf"
+    mv -f "$tmp_conf" "$user_conf"
+}
+
 write_icon() {
     local username="$1"
     local photo_b64="$2"
@@ -152,6 +172,13 @@ fi
 
 ALLOWED_USERS=$(printf '%s\n' "$LDAP_LDIF" | awk '/^uid: / {print $2}')
 
+# Prueft, ob ein lokaler Kontoname (ggf. mit Domainsuffix) dem LDAP-Filter
+# entspricht.
+user_is_allowed() {
+    local uid_short="${1%%@*}"
+    [ -n "$ALLOWED_USERS" ] && printf '%s\n' "$ALLOWED_USERS" | grep -Fxq -- "$uid_short"
+}
+
 sync_user_avatar() {
     local username="$1"
     local uid_short="${username%%@*}"
@@ -159,7 +186,7 @@ sync_user_avatar() {
     local photo_b64=""
     local target_icon=""
 
-    if ! printf '%s\n' "$ALLOWED_USERS" | grep -Fxq -- "$uid_short"; then
+    if ! user_is_allowed "$username"; then
         if [ "$HIDE_FILTERED_USERS" = "true" ]; then
             if ! set_user_account_config "$username" "" "true"; then
                 log err "Konnte AccountsService-Eintrag fuer $username nicht schreiben"
@@ -194,21 +221,77 @@ sync_user_avatar() {
     fi
 }
 
+# Lokale Konten ermitteln: ein vorhandenes Home-Verzeichnis zeigt an, dass sich
+# der Benutzer mindestens einmal angemeldet hat.
+LOCAL_USERS=()
+for USER_HOME in "$HOME_ROOT"/*; do
+    [ -d "$USER_HOME" ] || continue
+    USERNAME=${USER_HOME##*/}
+    "$ID_BIN" "$USERNAME" >/dev/null 2>&1 || continue
+    LOCAL_USERS+=("$USERNAME")
+done
+
+PROCESSED_USERS=" "
+process_user() {
+    local username="$1"
+    case " $PROCESSED_USERS " in
+        *" $username "*) return 0 ;;
+    esac
+    PROCESSED_USERS+="$username "
+    sync_user_avatar "$username"
+}
+
 if [ "$ONLY_LOCAL_HOMES" = "true" ]; then
-    shopt -s nullglob
-    for USER_HOME in "$HOME_ROOT"/*; do
-        [ -d "$USER_HOME" ] || continue
-        USERNAME=${USER_HOME##*/}
-        "$ID_BIN" "$USERNAME" >/dev/null 2>&1 || continue
-        sync_user_avatar "$USERNAME"
-    done
+    # Modus "nur angemeldete Benutzer": Es werden ausschliesslich Konten mit
+    # vorhandenem Home-Verzeichnis verarbeitet. Auch Konten, die dem Filter
+    # nicht (mehr) entsprechen, werden aktualisiert (ausgeblendet bzw. Icon
+    # entfernt).
+    if [ "${#LOCAL_USERS[@]}" -gt 0 ]; then
+        for USERNAME in "${LOCAL_USERS[@]}"; do
+            process_user "$USERNAME"
+        done
+    fi
 else
+    # Modus "alle LDAP-Benutzer": alle erlaubten LDAP-Konten sowie zusaetzlich
+    # lokal angemeldete Konten, die nicht dem Filter entsprechen, damit deren
+    # Anzeige ebenfalls aktualisiert wird.
     while IFS= read -r UID_ENTRY; do
         [ -n "$UID_ENTRY" ] || continue
         "$ID_BIN" "$UID_ENTRY" >/dev/null 2>&1 || continue
-        sync_user_avatar "$UID_ENTRY"
+        process_user "$UID_ENTRY"
     done <<< "$ALLOWED_USERS"
+
+    if [ "${#LOCAL_USERS[@]}" -gt 0 ]; then
+        for USERNAME in "${LOCAL_USERS[@]}"; do
+            process_user "$USERNAME"
+        done
+    fi
 fi
+
+# Konten, die nicht mehr im LDAP bzw. nicht mehr im Filter enthalten sind,
+# duerfen im GDM nicht mehr mit Profilbild erscheinen. Es werden keine Dateien
+# geloescht: nur der Icon=-Eintrag wird entfernt, das Bild unter $ICON_DIR
+# bleibt erhalten.
+cleanup_stale_icons() {
+    local user_conf username
+
+    for user_conf in "$USER_DIR"/*; do
+        [ -f "$user_conf" ] || continue
+        username=${user_conf##*/}
+        case "$username" in
+            .*) continue ;;
+        esac
+        if user_is_allowed "$username"; then
+            continue
+        fi
+        grep -q '^Icon=' "$user_conf" || continue
+        if ! remove_user_icon "$user_conf"; then
+            log err "Konnte Icon-Eintrag fuer $username nicht entfernen"
+            ERRORS=$((ERRORS + 1))
+        fi
+    done
+}
+cleanup_stale_icons
 
 if [ "$ERRORS" -gt 0 ]; then
     log err "Sync mit $ERRORS Fehlern beendet"

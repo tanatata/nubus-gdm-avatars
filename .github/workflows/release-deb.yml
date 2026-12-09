@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 tanatata
+# SPDX-License-Identifier: GPL-2.0-or-later
 name: Build Ubuntu 26.04 Package
 
 on:
@@ -29,7 +31,8 @@ jobs:
             debhelper \
             dpkg-dev \
             fakeroot \
-            lintian
+            lintian \
+            reuse
 
       - name: Repository auschecken
         uses: actions/checkout@v4
@@ -44,6 +47,9 @@ jobs:
 
       - name: Tests ausfuehren
         run: ./tests/run-tests.sh
+
+      - name: REUSE-Konformitaet pruefen
+        run: reuse lint
 
       - name: Debian-Paket bauen
         run: dpkg-buildpackage -us -uc -b

@@ -1,3 +1,7 @@
+<!--
+SPDX-FileCopyrightText: 2026 tanatata
+SPDX-License-Identifier: GPL-2.0-or-later
+-->
 # Agents Instructions & Guidelines: nubus-gdm-avatars
 
 This file provides context and rules for AI agents working with the
@@ -32,10 +36,23 @@ must not appear on the login screen (machine accounts ending in `$`, `nobody`,
 - **Sync triggers:** once at install (`postinst`), one minute after boot and
   hourly via `nubus-gdm-avatars.timer`, and at interactive PAM login via
   `/usr/share/pam-configs/nubus-gdm-avatars`.
+- **Sync modes:** `ONLY_LOCAL_HOMES=true` (default, "logged-in users") only
+  updates accounts that have a home directory below `/home`, i.e. users who
+  logged in at least once. Logged-in accounts that do not match the filter are
+  still updated (hidden / icon removed). `ONLY_LOCAL_HOMES=false` ("all LDAP
+  users") additionally processes all allowed LDAP accounts and always
+  includes logged-in non-matching accounts.
+- **Stale accounts:** accounts no longer in LDAP (or no longer matching the
+  filter) lose only the `Icon=` entry in their AccountsService profile so GDM
+  shows the default picture. Never delete the profile or the icon file; keep
+  the image for a later re-add.
 - **AccountsService output:** icons in
   `/var/lib/AccountsService/icons/<user>`, `Icon=` and `SystemAccount=` in
   `/var/lib/AccountsService/users/<user>`. Writes are atomic (temp file +
   rename), files end up mode 0644.
+- **Licensing:** all files are `GPL-2.0-or-later`, REUSE-compliant
+  (SPDX headers in files, `LICENSES/GPL-2.0-or-later.txt`, `REUSE.toml` for
+  formats without comment support, DEP-5 `debian/copyright` with `GPL-2+`).
 
 ## Core components
 
@@ -71,11 +88,13 @@ must not appear on the login screen (machine accounts ending in `$`, `nobody`,
 ## Tests
 
 - `./tests/run-tests.sh` – self-contained suite with mocked `ldapsearch`, `id`,
-  `logger`; covers avatar writing, filtering, stale icon removal, LDAP
-  failure, missing `sssd.conf`, and the Domain Users filter incl.
-  `%LDAP_BASE%` substitution. Use `TMPDIR` to relocate its work directory.
+  `logger`; covers avatar writing, filtering, stale icon removal, both sync
+  modes (incl. logged-in users outside the filter), LDAP failure, missing
+  `sssd.conf`, and the Domain Users filter incl. `%LDAP_BASE%` substitution.
+  Use `TMPDIR` to relocate its work directory.
+- `reuse lint` – must report no missing licensing information.
 - Always run the tests before committing. A full `dpkg-buildpackage -us -uc -b`
-  must complete without warnings.
+  must complete without warnings, `lintian` must stay clean.
 
 ## Release process
 
@@ -93,4 +112,8 @@ must not appear on the login screen (machine accounts ending in `$`, `nobody`,
    behaviour changes.
 2. Preserve administrator configuration (conffile semantics) and the
    "no separate LDAP configuration" design.
-3. Run `./tests/run-tests.sh` and a package build before finalizing changes.
+3. Never delete user profiles, icons or other files when accounts disappear;
+   only remove the picture reference.
+4. Keep the package `GPL-2.0-or-later` and REUSE-compliant.
+5. Run `./tests/run-tests.sh`, `reuse lint` and a package build before
+   finalizing changes.

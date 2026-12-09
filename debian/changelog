@@ -1,3 +1,19 @@
+nubus-gdm-avatars (1.4.0) resolute; urgency=medium
+
+  * Relicense under GPL-2.0-or-later and make the package REUSE compliant:
+    SPDX headers in all files, LICENSES/ directory, REUSE.toml and an
+    updated DEP-5 debian/copyright.
+  * Remove the Icon= entry for accounts that are no longer in LDAP or no
+    longer match the filter, so GDM shows the default picture again. No
+    profiles or icon files are deleted.
+  * Document and guarantee the "logged-in users" mode
+    (ONLY_LOCAL_HOMES=true) and always update logged-in accounts that do
+    not match the filter, also in the "all LDAP users" mode.
+  * Extend the test suite for stale-account handling and both sync modes.
+  * Update man page, README, config comments and agents.md.
+
+ -- tanatata <30723010+tanatata@users.noreply.github.com>  Wed, 09 Dec 2026 10:00:00 +0100
+
 nubus-gdm-avatars (1.3.2) resolute; urgency=medium
 
   * Add a man page for sync-gdm-avatars-from-nubus, clearing the lintian

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 tanatata
+# SPDX-License-Identifier: GPL-2.0-or-later
 set -e
 
 if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then

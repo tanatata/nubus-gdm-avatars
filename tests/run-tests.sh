@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-FileCopyrightText: 2026 tanatata
+# SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -139,6 +141,40 @@ if grep -q '^Icon=' "$WORK/users/carol"; then
     echo "stale Icon entry was not removed" >&2
     exit 1
 fi
+
+# Benutzer, der nicht mehr im LDAP ist (kein Home, id schlaegt fehl): nur das
+# Profilbild aus dem Login-Eintrag entfernen, keine Dateien loeschen.
+printf '[User]\nIcon=%s/dave\nLanguage=fr_FR.UTF-8\n' "$WORK/icons" > "$WORK/users/dave"
+printf 'stale-image' > "$WORK/icons/dave"
+
+run_sync
+
+[ -f "$WORK/users/dave" ] || { echo "user config for removed user was deleted" >&2; exit 1; }
+grep -q '^Language=fr_FR.UTF-8$' "$WORK/users/dave" || { echo "unrelated settings were lost" >&2; exit 1; }
+if grep -q '^Icon=' "$WORK/users/dave"; then
+    echo "avatar of removed LDAP user is still referenced" >&2
+    exit 1
+fi
+[ -f "$WORK/icons/dave" ] || { echo "icon file of removed user was deleted" >&2; exit 1; }
+[ "$(cat "$WORK/icons/dave")" = "stale-image" ] || { echo "icon file was modified" >&2; exit 1; }
+
+# Modus "alle LDAP-Benutzer": lokal angemeldete Konten, die nicht dem Filter
+# entsprechen, muessen trotzdem aktualisiert (ausgeblendet) werden.
+cat > "$WORK/etc/config-all.conf" <<EOF
+LDAP_USER_FILTER="(objectClass=posixAccount)"
+HIDE_FILTERED_USERS="true"
+ONLY_LOCAL_HOMES="false"
+EOF
+rm -f "$WORK/users/bob"
+run_sync "$WORK/etc/config-all.conf"
+grep -q '^SystemAccount=true$' "$WORK/users/bob" || {
+    echo "filtered logged-in user was not hidden in all-users mode" >&2
+    exit 1
+}
+grep -q '^SystemAccount=false$' "$WORK/users/alice" || {
+    echo "allowed user was not updated in all-users mode" >&2
+    exit 1
+}
 
 if NUBUS_FAKE_LDAP_FAIL=1 run_sync; then
     echo "LDAP failure did not cause a non-zero exit" >&2

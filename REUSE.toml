@@ -1,0 +1,17 @@
+version = 1
+
+# Dateien, die aus technischen Gruenden keinen SPDX-Kommentar enthalten
+# koennen (Debian-Formate, PAM-Profil, Roff, Lizenztext).
+[[annotations]]
+path = [
+    "LICENSE",
+    "debian/changelog",
+    "debian/copyright",
+    "debian/source/format",
+    "debian/tests/control",
+    "debian/sync-gdm-avatars-from-nubus.8",
+    "usr/share/pam-configs/nubus-gdm-avatars",
+]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 tanatata"
+SPDX-License-Identifier = "GPL-2.0-or-later"
