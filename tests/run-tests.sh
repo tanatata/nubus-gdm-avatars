@@ -83,6 +83,12 @@ if [[ "$attr_string" == *"jpegPhoto"* ]]; then
             photo="${NUBUS_FAKE_PHOTO_ALICE:-hello world}"
             printf 'jpegPhoto:: %s\n' "$(printf '%s' "$photo" | base64 | tr -d '\n')"
             ;;
+        *"(uid=carol)"*)
+            if [ -n "${NUBUS_FAKE_PHOTO_CAROL:-}" ]; then
+                photo="$NUBUS_FAKE_PHOTO_CAROL"
+                printf 'jpegPhoto:: %s\n' "$(printf '%s' "$photo" | base64 | tr -d '\n')"
+            fi
+            ;;
         *"(uid=eve)"*)
             photo="${NUBUS_FAKE_PHOTO_EVE:-eve-photo}"
             printf 'jpegPhoto:: %s\n' "$(printf '%s' "$photo" | base64 | tr -d '\n')"
@@ -138,9 +144,20 @@ run_sync() {
         "$ROOT/usr/bin/sync-gdm-avatars-from-nubus" "${SYNC_EXTRA_ARGS[@]}"
 }
 
-# The shipped filter must resolve %LDAP_BASE% before it is sent to LDAP.
+# The shipped default mode ignores LDAP_USER_FILTER, so the filter must not be
+# sent to the LDAP server at all.
 : > "$WORK/ldap.log"
 run_sync "$ROOT/etc/nubus-gdm-avatars/config.conf"
+if grep -Fq 'memberOf=cn=Domain Users' "$WORK/ldap.log"; then
+    fail "Domain Users filter was queried in the default ignore-filter mode"
+fi
+
+# With filter enforcement enabled, the shipped filter must resolve
+# %LDAP_BASE% before it is sent to LDAP.
+sed 's/^IGNORE_LDAP_FILTER=.*/IGNORE_LDAP_FILTER="false"/' \
+    "$ROOT/etc/nubus-gdm-avatars/config.conf" > "$WORK/etc/shipped-enforce.conf"
+: > "$WORK/ldap.log"
+run_sync "$WORK/etc/shipped-enforce.conf"
 grep -Fq 'memberOf=cn=Domain Users,cn=groups,dc=example,dc=test' "$WORK/ldap.log" || {
     echo "Domain Users filter was not built correctly:" >&2
     cat "$WORK/ldap.log" >&2
@@ -212,11 +229,42 @@ grep -q '^Language=fr_FR.UTF-8$' "$WORK/users/dave" || fail "non-LDAP user dave 
 grep -q '^Icon=/old/bob-icon$' "$WORK/users/bob" || fail "non-LDAP user bob lost the Icon entry"
 grep -q '^Language=es_ES.UTF-8$' "$WORK/users/bob" || fail "non-LDAP user bob lost unrelated settings"
 
-# A user who is in LDAP but excluded by the filter must be hidden. The config
-# intentionally omits HIDE_FILTERED_USERS to verify the default of true.
+# The default logged-in users mode ignores LDAP_USER_FILTER: carol does not
+# match the filter, but must still be synchronized and must not be hidden.
+cat > "$WORK/etc/ignore.conf" <<EOF
+LDAP_USER_FILTER="(uid=alice)"
+ONLY_LOCAL_HOMES="true"
+EOF
+printf '[User]\nIcon=/old/carol-icon\nLanguage=de_DE.UTF-8\n' > "$WORK/users/carol"
+: > "$WORK/ldap.log"
+SYNC_EXTRA_ARGS=(--debug)
+run_sync "$WORK/etc/ignore.conf" \
+    NUBUS_FAKE_TS_CAROL=20261204000000Z \
+    NUBUS_FAKE_PHOTO_CAROL="carol photo" > "$WORK/debug-ignore.out"
+SYNC_EXTRA_ARGS=()
+[ "$(cat "$WORK/icons/carol")" = "carol photo" ] || fail "carol avatar was not synchronized with the filter ignored"
+grep -q '^SystemAccount=false$' "$WORK/users/carol" || fail "carol was not marked as a regular account with the filter ignored"
+grep -q '^Icon=' "$WORK/users/carol" || fail "carol lost the Icon entry with the filter ignored"
+if grep -q '^SystemAccount=true$' "$WORK/users/carol"; then
+    fail "carol was hidden although the filter should be ignored"
+fi
+if grep -q '(uid=alice)' "$WORK/ldap.log"; then
+    fail "LDAP_USER_FILTER was queried although it should be ignored"
+fi
+grep -q 'LDAP_USER_FILTER is ignored' "$WORK/debug-ignore.out" || fail "debug output does not mention the ignored filter"
+grep -q 'user carol: checking jpegPhoto' "$WORK/debug-ignore.out" || fail "debug output does not mention carol with the filter ignored"
+grep -q 'user carol: avatar updated' "$WORK/debug-ignore.out" || fail "debug output does not report carol's update"
+if grep -q 'not allowed by LDAP_USER_FILTER' "$WORK/debug-ignore.out"; then
+    fail "debug output still applies the filter in ignore mode"
+fi
+
+# With IGNORE_LDAP_FILTER=false, a user who is in LDAP but excluded by the
+# filter must be hidden. The config intentionally omits HIDE_FILTERED_USERS to
+# verify the default of true.
 cat > "$WORK/etc/filtered.conf" <<EOF
 LDAP_USER_FILTER="(uid=alice)"
 ONLY_LOCAL_HOMES="true"
+IGNORE_LDAP_FILTER="false"
 EOF
 printf '[User]\nIcon=/old/carol-icon\nLanguage=de_DE.UTF-8\n' > "$WORK/users/carol"
 : > "$WORK/ldap.log"
@@ -232,6 +280,7 @@ grep -q '^Icon=/old/bob-icon$' "$WORK/users/bob" || fail "non-LDAP user bob was 
 # cleans up their stale icon references.
 cat > "$WORK/etc/all.conf" <<EOF
 LDAP_USER_FILTER="(uid=alice)"
+IGNORE_LDAP_FILTER="true"
 HIDE_FILTERED_USERS="true"
 ONLY_LOCAL_HOMES="false"
 EOF
@@ -246,6 +295,7 @@ grep -q '^Language=fr_FR.UTF-8$' "$WORK/users/dave" || fail "non-LDAP user dave 
 # stale icon reference may still be cleaned up.
 cat > "$WORK/etc/all-nohide.conf" <<EOF
 LDAP_USER_FILTER="(uid=alice)"
+IGNORE_LDAP_FILTER="true"
 HIDE_FILTERED_USERS="false"
 ONLY_LOCAL_HOMES="false"
 EOF

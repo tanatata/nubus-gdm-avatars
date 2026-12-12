@@ -1,3 +1,17 @@
+nubus-gdm-avatars (0.9.2) resolute; urgency=medium
+
+  * Add the new default "logged-in users, filter ignored" mode: every
+    account with a local home directory that exists in LDAP is synchronized,
+    regardless of LDAP_USER_FILTER.
+  * Introduce IGNORE_LDAP_FILTER (default true) to restore filter enforcement
+    in logged-in users mode. LDAP_USER_FILTER still applies in "all LDAP
+    users" mode.
+  * Skip the LDAP filter query entirely when the filter is ignored.
+  * Update config comments, README, man page, agents.md and tests for the new
+    mode, including debug output and non-matching users.
+
+ -- tanatata <30723010+tanatata@users.noreply.github.com>  Sat, 12 Dec 2026 13:00:00 +0100
+
 nubus-gdm-avatars (0.9.1) resolute; urgency=medium
 
   * Translate all documentation, comments, and CI step names to English.

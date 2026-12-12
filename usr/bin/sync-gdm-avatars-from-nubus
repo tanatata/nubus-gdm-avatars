@@ -29,6 +29,9 @@ LDAP_USER_FILTER="(&(objectClass=posixAccount)(uid=*)(memberOf=cn=Domain Users,c
 LDAP_ALL_USER_FILTER="(&(objectClass=posixAccount)(uid=*))"
 HIDE_FILTERED_USERS="true"
 ONLY_LOCAL_HOMES="true"
+# In logged-in users mode, ignore LDAP_USER_FILTER and synchronize every
+# account with a local home directory that exists in LDAP.
+IGNORE_LDAP_FILTER="true"
 DEBUG="false"
 
 DEBUG_CLI="false"
@@ -60,6 +63,14 @@ fi
 
 if [ "$DEBUG_CLI" = "true" ] || [ "${NUBUS_DEBUG:-false}" = "true" ]; then
     DEBUG="true"
+fi
+
+# The filter can only be ignored safely for logged-in accounts, because that
+# mode is limited to local home directories. The all-LDAP mode keeps using
+# LDAP_USER_FILTER so that machine and system accounts are not imported.
+FILTER_IGNORED="false"
+if [ "$ONLY_LOCAL_HOMES" = "true" ] && [ "$IGNORE_LDAP_FILTER" = "true" ]; then
+    FILTER_IGNORED="true"
 fi
 
 ERRORS=0
@@ -272,26 +283,30 @@ LDAP_USER_FILTER=${LDAP_USER_FILTER//%LDAP_BASE%/$LDAP_BASE}
 mkdir -p "$ICON_DIR" "$USER_DIR" "$STATE_DIR"
 load_state
 
-if ! ALLOWED_LDIF=$(ldap_query "$LDAP_USER_FILTER" uid modifyTimestamp); then
-    log err "LDAP user query failed"
-    exit 1
-fi
-if ! ALL_LDAP_LDIF=$(ldap_query "$LDAP_ALL_USER_FILTER" uid modifyTimestamp); then
-    log err "LDAP query for all users failed"
-    exit 1
-fi
-
 declare -A ALLOWED_SET=()
 declare -A LDAP_USER_SET=()
 declare -A LDAP_TS=()
 
-while IFS=$'\t' read -r ldap_uid ldap_ts; do
-    [ -n "$ldap_uid" ] || continue
-    ALLOWED_SET["$ldap_uid"]=1
-    if [ -n "$ldap_ts" ]; then
-        LDAP_TS["$ldap_uid"]="$ldap_ts"
+if [ "$FILTER_IGNORED" = "true" ]; then
+    debug "LDAP_USER_FILTER is ignored: every logged-in account present in LDAP is synchronized"
+else
+    if ! ALLOWED_LDIF=$(ldap_query "$LDAP_USER_FILTER" uid modifyTimestamp); then
+        log err "LDAP user query failed"
+        exit 1
     fi
-done < <(printf '%s\n' "$ALLOWED_LDIF" | parse_ldap_user_timestamps)
+    while IFS=$'\t' read -r ldap_uid ldap_ts; do
+        [ -n "$ldap_uid" ] || continue
+        ALLOWED_SET["$ldap_uid"]=1
+        if [ -n "$ldap_ts" ]; then
+            LDAP_TS["$ldap_uid"]="$ldap_ts"
+        fi
+    done < <(printf '%s\n' "$ALLOWED_LDIF" | parse_ldap_user_timestamps)
+fi
+
+if ! ALL_LDAP_LDIF=$(ldap_query "$LDAP_ALL_USER_FILTER" uid modifyTimestamp); then
+    log err "LDAP query for all users failed"
+    exit 1
+fi
 
 while IFS=$'\t' read -r ldap_uid ldap_ts; do
     [ -n "$ldap_uid" ] || continue
@@ -309,7 +324,11 @@ if [ "${#ALLOWED_SET[@]}" -gt 0 ]; then
     done
 fi
 
-debug "found ${#ALLOWED_SET[@]} allowed LDAP user(s) and ${#LDAP_USER_SET[@]} LDAP user(s) in total"
+if [ "$FILTER_IGNORED" = "true" ]; then
+    debug "found ${#LDAP_USER_SET[@]} LDAP user(s); no filter evaluation"
+else
+    debug "found ${#ALLOWED_SET[@]} allowed LDAP user(s) and ${#LDAP_USER_SET[@]} LDAP user(s) in total"
+fi
 
 # Check whether a local account name (possibly with a domain suffix) matches
 # the LDAP filter.
@@ -357,7 +376,7 @@ sync_user_avatar() {
     local cached_ts="${CACHED_TS[$uid_short]:-}"
     local sync_ok=1
 
-    if ! user_is_allowed "$username"; then
+    if [ "$FILTER_IGNORED" != "true" ] && ! user_is_allowed "$username"; then
         if [ "$HIDE_FILTERED_USERS" = "true" ]; then
             debug "user $username: not allowed by LDAP_USER_FILTER, hiding from GDM"
             if ! set_user_account_config "$username" "" "true"; then
@@ -440,9 +459,15 @@ if [ "$ONLY_LOCAL_HOMES" = "true" ]; then
     # "Logged-in users" mode: only accounts with an existing home directory
     # are processed. Accounts that are not present in LDAP at all are left
     # completely untouched, so local-only accounts keep their GDM entry and
-    # avatar. Accounts that are in LDAP but do not match the filter are still
-    # hidden or have their avatar reference removed.
-    debug "mode: only accounts with a local home directory; accounts absent from LDAP are left untouched"
+    # avatar. With IGNORE_LDAP_FILTER=true (default) every such account is
+    # synchronized regardless of LDAP_USER_FILTER; otherwise accounts that
+    # are in LDAP but do not match the filter are hidden or have their avatar
+    # reference removed.
+    if [ "$FILTER_IGNORED" = "true" ]; then
+        debug "mode: only accounts with a local home directory; LDAP_USER_FILTER ignored; accounts absent from LDAP are left untouched"
+    else
+        debug "mode: only accounts with a local home directory; LDAP_USER_FILTER enforced; accounts absent from LDAP are left untouched"
+    fi
     if [ "${#LOCAL_USERS[@]}" -gt 0 ]; then
         for USERNAME in "${LOCAL_USERS[@]}"; do
             if ! user_in_ldap "$USERNAME"; then
@@ -476,6 +501,11 @@ fi
 # Icon= entry is removed, and the image below $ICON_DIR is kept.
 cleanup_stale_icons() {
     local user_conf username
+
+    if [ "$FILTER_IGNORED" = "true" ]; then
+        debug "LDAP_USER_FILTER ignored: no stale-icon cleanup based on filter results"
+        return 0
+    fi
 
     for user_conf in "$USER_DIR"/*; do
         [ -f "$user_conf" ] || continue

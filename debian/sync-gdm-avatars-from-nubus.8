@@ -10,8 +10,10 @@ reads the LDAP connection settings from
 .IR /etc/sssd/sssd.conf
 and the bind password from
 .IR /etc/machine.secret ,
-queries the LDAP directory for user accounts matching
-.BR LDAP_USER_FILTER ,
+queries the LDAP directory for user accounts selected by the configured mode
+(by default every account with a local home directory; optionally only accounts
+matching
+.BR LDAP_USER_FILTER ),
 and writes the respective
 .I jpegPhoto
 attribute as an avatar to
@@ -34,7 +36,8 @@ profile or icon file is missing. If
 .I modifyTimestamp
 is unavailable, the avatar is downloaded on every run.
 .PP
-Accounts that do not match the filter, for example machine accounts ending in
+When the filter is enforced, accounts that do not match it, for example
+machine accounts ending in
 .BR $ ,
 .BR nobody ,
 or
@@ -42,29 +45,36 @@ or
 are hidden from the GDM login screen by default
 .RB ( HIDE_FILTERED_USERS=true ).
 .PP
-LDAP accounts that are no longer allowed by the filter keep their files below
+When the filter is enforced, LDAP accounts that are no longer allowed by it
+keep their files below
 .IR /var/lib/AccountsService/users/
 and
 .IR /var/lib/AccountsService/icons/ ;
 only the
 .I Icon=
 entry is removed, so GDM shows the default picture again. No files are
-deleted. In the default logged-in users mode, accounts that are absent from
-LDAP are not modified at all.
+deleted. In logged-in users mode, accounts that are absent from LDAP are not
+modified at all.
 .PP
 .B ONLY_LOCAL_HOMES
 selects the synchronization mode. With the default
 .BR true ,
 only accounts that have a home directory below
 .I /home
-are processed (users who have logged in at least once). Accounts that are not
-present in LDAP at all are left completely untouched. Accounts that are in LDAP
-but do not match the filter are still updated (hidden or with their
+are processed (users who have logged in at least once). With the default
+.BR IGNORE_LDAP_FILTER=true ,
+.B LDAP_USER_FILTER
+is ignored in this mode and every such account that exists in LDAP is
+synchronized. With
+.BR IGNORE_LDAP_FILTER=false ,
+only accounts matching the filter are synchronized; the others are hidden or
+lose their
 .I Icon=
-entry removed). With
-.BR false ,
+entry. Accounts that are not present in LDAP at all are left completely
+untouched. With
+.BR ONLY_LOCAL_HOMES=false ,
 all allowed LDAP accounts are processed in addition to logged-in local
-accounts.
+accounts; the filter always applies in this mode.
 .PP
 The script is normally executed by
 .BR nubus\-gdm\-avatars.service
@@ -87,6 +97,7 @@ in the configuration file.
 .I /etc/nubus\-gdm\-avatars/config.conf
 Configuration file providing
 .BR LDAP_USER_FILTER ,
+.BR IGNORE_LDAP_FILTER ,
 .BR HIDE_FILTERED_USERS ,
 .BR ONLY_LOCAL_HOMES ,
 and
