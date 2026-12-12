@@ -38,14 +38,22 @@ must not appear on the login screen (machine accounts ending in `$`, `nobody`,
   `/usr/share/pam-configs/nubus-gdm-avatars`.
 - **Sync modes:** `ONLY_LOCAL_HOMES=true` (default, "logged-in users") only
   updates accounts that have a home directory below `/home`, i.e. users who
-  logged in at least once. Logged-in accounts that do not match the filter are
-  still updated (hidden / icon removed). `ONLY_LOCAL_HOMES=false` ("all LDAP
-  users") additionally processes all allowed LDAP accounts and always
-  includes logged-in non-matching accounts.
-- **Stale accounts:** accounts no longer in LDAP (or no longer matching the
-  filter) lose only the `Icon=` entry in their AccountsService profile so GDM
-  shows the default picture. Never delete the profile or the icon file; keep
-  the image for a later re-add.
+  logged in at least once. Accounts that are not present in LDAP at all are
+  left completely untouched (profile, `Icon=` entry and avatar file). Accounts
+  that are in LDAP but do not match the filter are still updated (hidden /
+  icon removed). `ONLY_LOCAL_HOMES=false` ("all LDAP users") additionally
+  processes all allowed LDAP accounts and always includes logged-in local
+  accounts.
+- **Change detection:** the script queries `modifyTimestamp` and caches it per
+  user in `/var/lib/nubus-gdm-avatars/timestamps`. `jpegPhoto` is only
+  downloaded when the timestamp changed or the AccountsService profile/icon is
+  missing. Delete the cache file to force a full resynchronization. Never
+  download avatars unconditionally on every timer run.
+- **Stale accounts:** LDAP accounts that no longer match the filter lose only
+  the `Icon=` entry in their AccountsService profile so GDM shows the default
+  picture. Never delete the profile or the icon file; keep the image for a
+  later re-add. In logged-in users mode, accounts absent from LDAP are not
+  modified at all.
 - **AccountsService output:** icons in
   `/var/lib/AccountsService/icons/<user>`, `Icon=` and `SystemAccount=` in
   `/var/lib/AccountsService/users/<user>`. Writes are atomic (temp file +
@@ -60,7 +68,10 @@ must not appear on the login screen (machine accounts ending in `$`, `nobody`,
   All paths and helper binaries can be overridden with `NUBUS_*` environment
   variables for testing.
 - `etc/nubus-gdm-avatars/config.conf`: `LDAP_USER_FILTER`,
-  `HIDE_FILTERED_USERS`, `ONLY_LOCAL_HOMES`.
+  `HIDE_FILTERED_USERS` (default `true`), `ONLY_LOCAL_HOMES`, `DEBUG`.
+- `/var/lib/nubus-gdm-avatars/timestamps`: runtime cache of the last
+  successfully synchronized `modifyTimestamp` per user (created by the
+  service's `StateDirectory`; safe to delete).
 - `etc/dconf/db/gdm.d/99-nubus-gdm-avatars`: enables the GDM user list
   (`disable-user-list=false`), compiled with `dconf update` in maintainer
   scripts.
@@ -69,8 +80,10 @@ must not appear on the login screen (machine accounts ending in `$`, `nobody`,
 - `debian/sync-gdm-avatars-from-nubus.8` (+ `debian/nubus-gdm-avatars.manpages`):
   manual page, keeps lintian's `no-manual-page` warning away.
 - `debian/nubus-gdm-avatars.service` + `.timer`: hardened oneshot service
-  (`ProtectSystem=strict`, `ProtectHome=true`, empty capability set,
-  `SystemCallFilter=@system-service`, `ReadWritePaths=/var/lib/AccountsService`).
+  (`ProtectSystem=strict`, `ProtectHome=read-only`, empty capability set,
+  `SystemCallFilter=@system-service`, `StateDirectory=nubus-gdm-avatars`,
+  `ReadWritePaths=/var/lib/AccountsService`). `ProtectHome` must stay readable
+  because the "logged-in users" mode inspects `/home`.
 
 ## Packaging (Debian + Ubuntu best practices)
 
@@ -89,7 +102,9 @@ must not appear on the login screen (machine accounts ending in `$`, `nobody`,
 
 - `./tests/run-tests.sh` – self-contained suite with mocked `ldapsearch`, `id`,
   `logger`; covers avatar writing, filtering, stale icon removal, both sync
-  modes (incl. logged-in users outside the filter), LDAP failure, missing
+  modes (incl. non-LDAP accounts left untouched), `HIDE_FILTERED_USERS`
+  default, `modifyTimestamp` change detection (no download for unchanged
+  users, restore of missing icons), debug output, LDAP failure, missing
   `sssd.conf`, and the Domain Users filter incl. `%LDAP_BASE%` substitution.
   Use `TMPDIR` to relocate its work directory.
 - `reuse lint` – must report no missing licensing information.

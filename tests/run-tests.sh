@@ -7,9 +7,14 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/nubus-tests.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 
-mkdir -p "$WORK"/{etc,icons,users,bin} "$WORK/home"/{alice,bob,carol}
+mkdir -p "$WORK"/{etc,icons,users,bin,state} "$WORK/home"/{alice,bob,carol}
 
-cat > "$WORK/etc/config.conf" <<EOF
+fail() {
+    echo "$*" >&2
+    exit 1
+}
+
+cat > "$WORK/etc/simple.conf" <<EOF
 LDAP_USER_FILTER="(objectClass=posixAccount)"
 HIDE_FILTERED_USERS="true"
 ONLY_LOCAL_HOMES="true"
@@ -32,7 +37,7 @@ cat > "$WORK/bin/ldapsearch" <<'EOF'
 set -euo pipefail
 
 filter=""
-attribute=""
+attrs=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -x|-LLL) shift ;;
@@ -42,39 +47,65 @@ while [ "$#" -gt 0 ]; do
             if [ -z "$filter" ]; then
                 filter="$1"
             else
-                attribute="$1"
+                attrs+=("$1")
             fi
             shift
             ;;
     esac
 done
 
+attr_string=""
+if [ "${#attrs[@]}" -gt 0 ]; then
+    attr_string="${attrs[*]}"
+fi
+
 if [ "${NUBUS_FAKE_LDAP_FAIL:-0}" = "1" ]; then
     echo "simulated LDAP failure" >&2
     exit 1
 fi
 
-# Filter fuer spaetere Pruefungen mitschreiben
-printf '%s\n' "$filter" >> "${NUBUS_FAKE_LDAP_FILTER_LOG:-/dev/null}"
+# Record filter and requested attributes for later assertions.
+printf '%s\t%s\n' "$filter" "$attr_string" >> "${NUBUS_FAKE_LDAP_LOG:-/dev/null}"
 
-case "$attribute" in
-    uid)
-        printf 'dn: cn=alice,dc=example,dc=test\nuid: alice\n\n'
-        printf 'dn: cn=carol,dc=example,dc=test\nuid: carol\n\n'
-        ;;
-    jpegPhoto)
-        case "$filter" in
-            *alice*) printf 'jpegPhoto:: aGVsbG8gd29ybGQ=\n' ;;
-            *) : ;;
-        esac
-        ;;
+users=()
+case "$filter" in
+    *"(uid=alice)"*) users=(alice) ;;
+    *"(uid=carol)"*) users=(carol) ;;
+    *"(uid=eve)"*) users=(eve) ;;
+    *"memberOf"*) users=(alice carol) ;;
+    *"objectClass=posixAccount"*) users=(alice carol eve) ;;
+    *) users=(alice carol) ;;
 esac
+
+if [[ "$attr_string" == *"jpegPhoto"* ]]; then
+    case "$filter" in
+        *"(uid=alice)"*)
+            photo="${NUBUS_FAKE_PHOTO_ALICE:-hello world}"
+            printf 'jpegPhoto:: %s\n' "$(printf '%s' "$photo" | base64 | tr -d '\n')"
+            ;;
+        *"(uid=eve)"*)
+            photo="${NUBUS_FAKE_PHOTO_EVE:-eve-photo}"
+            printf 'jpegPhoto:: %s\n' "$(printf '%s' "$photo" | base64 | tr -d '\n')"
+            ;;
+        *) : ;;
+    esac
+    exit 0
+fi
+
+for u in "${users[@]}"; do
+    case "$u" in
+        alice) ts="${NUBUS_FAKE_TS_ALICE:-20261201000000Z}" ;;
+        carol) ts="${NUBUS_FAKE_TS_CAROL:-20261201000000Z}" ;;
+        eve) ts="${NUBUS_FAKE_TS_EVE:-20261201000000Z}" ;;
+    esac
+    printf 'dn: cn=%s,dc=example,dc=test\nuid: %s\nmodifyTimestamp: %s\n\n' "$u" "$u" "$ts"
+done
 EOF
 
 cat > "$WORK/bin/id" <<'EOF'
 #!/bin/sh
 case "${1:-}" in
-    alice|bob|carol) exit 0 ;;
+    alice|bob|carol|eve) exit 0 ;;
     *) exit 1 ;;
 esac
 EOF
@@ -86,105 +117,180 @@ EOF
 
 chmod 755 "$WORK/bin/ldapsearch" "$WORK/bin/id" "$WORK/bin/logger"
 
-printf '[User]\nIcon=/old/icon\nLanguage=de_DE.UTF-8\n' > "$WORK/users/carol"
-
+SYNC_EXTRA_ARGS=()
 run_sync() {
+    local config="${1:-$WORK/etc/simple.conf}"
+    shift || true
     env \
-        NUBUS_CONFIG_FILE="${1:-$WORK/etc/config.conf}" \
+        NUBUS_CONFIG_FILE="$config" \
         NUBUS_SSSD_CONF="$WORK/etc/sssd.conf" \
         NUBUS_BIND_PW_FILE="$WORK/etc/machine.secret" \
         NUBUS_ICON_DIR="$WORK/icons" \
         NUBUS_USER_DIR="$WORK/users" \
         NUBUS_HOME_ROOT="$WORK/home" \
+        NUBUS_STATE_DIR="$WORK/state" \
         NUBUS_LDAPSEARCH="$WORK/bin/ldapsearch" \
         NUBUS_ID="$WORK/bin/id" \
         NUBUS_LOGGER="$WORK/bin/logger" \
         NUBUS_BASE64="$(command -v base64)" \
-        NUBUS_FAKE_LDAP_FILTER_LOG="$WORK/filter.log" \
-        "$ROOT/usr/bin/sync-gdm-avatars-from-nubus"
+        NUBUS_FAKE_LDAP_LOG="$WORK/ldap.log" \
+        "$@" \
+        "$ROOT/usr/bin/sync-gdm-avatars-from-nubus" "${SYNC_EXTRA_ARGS[@]}"
 }
 
-run_sync
-
-# Standardfilter aus der ausgelieferten Konfiguration: Mitglieder von
-# "Domain Users" mit aufgeloestem %LDAP_BASE%-Platzhalter.
-: > "$WORK/filter.log"
+# The shipped filter must resolve %LDAP_BASE% before it is sent to LDAP.
+: > "$WORK/ldap.log"
 run_sync "$ROOT/etc/nubus-gdm-avatars/config.conf"
-if ! grep -Fq 'memberOf=cn=Domain Users,cn=groups,dc=example,dc=test' "$WORK/filter.log"; then
-    echo "Domain-Users-Filter wurde nicht korrekt aufgebaut:" >&2
-    cat "$WORK/filter.log" >&2
+grep -Fq 'memberOf=cn=Domain Users,cn=groups,dc=example,dc=test' "$WORK/ldap.log" || {
+    echo "Domain Users filter was not built correctly:" >&2
+    cat "$WORK/ldap.log" >&2
     exit 1
-fi
-if grep -Fq '%LDAP_BASE%' "$WORK/filter.log"; then
-    echo "LDAP_BASE-Platzhalter wurde nicht ersetzt" >&2
-    exit 1
+}
+if grep -Fq '%LDAP_BASE%' "$WORK/ldap.log"; then
+    fail "LDAP_BASE placeholder was not replaced"
 fi
 
-# Zurueck auf die einfache Testkonfiguration fuer die restlichen Pruefungen.
+# First regular sync: alice gets an avatar, carol has no jpegPhoto.
+rm -f "$WORK/icons/alice" "$WORK/users/alice" "$WORK/users/bob" "$WORK/state/timestamps"
+printf '[User]\nIcon=/old/icon\nLanguage=de_DE.UTF-8\n' > "$WORK/users/carol"
+: > "$WORK/ldap.log"
 run_sync
 
-[ "$(cat "$WORK/icons/alice")" = "hello world" ]
-[ "$(stat -c %a "$WORK/icons/alice")" = "644" ]
-grep -q '^Icon=' "$WORK/users/alice"
-grep -q '^SystemAccount=false$' "$WORK/users/alice"
-[ "$(stat -c %a "$WORK/users/alice")" = "644" ]
+[ "$(cat "$WORK/icons/alice")" = "hello world" ] || fail "alice avatar was not written"
+[ "$(stat -c %a "$WORK/icons/alice")" = "644" ] || fail "alice avatar has wrong permissions"
+grep -q '^Icon=' "$WORK/users/alice" || fail "alice Icon entry is missing"
+grep -q '^SystemAccount=false$' "$WORK/users/alice" || fail "alice is not marked as a regular account"
+[ "$(stat -c %a "$WORK/users/alice")" = "644" ] || fail "alice profile has wrong permissions"
 
-grep -q '^SystemAccount=true$' "$WORK/users/bob"
-if grep -q '^Icon=' "$WORK/users/bob"; then
-    echo "filtered user unexpectedly has an Icon entry" >&2
-    exit 1
-fi
+# bob has a local home directory but is not in LDAP and must remain untouched
+# in the default "logged-in users" mode.
+[ ! -f "$WORK/users/bob" ] || fail "non-LDAP user bob was touched in logged-in users mode"
 
-grep -q '^Language=de_DE.UTF-8$' "$WORK/users/carol"
-grep -q '^SystemAccount=false$' "$WORK/users/carol"
+grep -q '^Language=de_DE.UTF-8$' "$WORK/users/carol" || fail "carol lost unrelated settings"
+grep -q '^SystemAccount=false$' "$WORK/users/carol" || fail "carol is not marked as a regular account"
 if grep -q '^Icon=' "$WORK/users/carol"; then
-    echo "stale Icon entry was not removed" >&2
-    exit 1
+    fail "stale Icon entry for carol was not removed"
 fi
 
-# Benutzer, der nicht mehr im LDAP ist (kein Home, id schlaegt fehl): nur das
-# Profilbild aus dem Login-Eintrag entfernen, keine Dateien loeschen.
+[ -f "$WORK/state/timestamps" ] || fail "timestamp state file was not written"
+[ "$(stat -c %a "$WORK/state/timestamps")" = "644" ] || fail "timestamp state file has wrong permissions"
+grep -Fq "$(printf 'alice\t20261201000000Z')" "$WORK/state/timestamps" || fail "alice timestamp was not cached"
+
+# An unchanged LDAP object must not trigger another jpegPhoto download.
+: > "$WORK/ldap.log"
+run_sync
+if grep -q $'\tjpegPhoto$' "$WORK/ldap.log"; then
+    fail "jpegPhoto was downloaded although the LDAP object did not change"
+fi
+
+# A changed modifyTimestamp must trigger a new download and avatar update.
+: > "$WORK/ldap.log"
+run_sync "$WORK/etc/simple.conf" \
+    NUBUS_FAKE_TS_ALICE=20261202000000Z \
+    NUBUS_FAKE_PHOTO_ALICE="hello again"
+[ "$(cat "$WORK/icons/alice")" = "hello again" ] || fail "changed avatar was not updated"
+grep -q $'\tjpegPhoto$' "$WORK/ldap.log" || fail "jpegPhoto was not downloaded after a change"
+grep -Fq "$(printf 'alice\t20261202000000Z')" "$WORK/state/timestamps" || fail "new alice timestamp was not cached"
+
+# A missing icon file must be restored even if the timestamp is unchanged.
+rm -f "$WORK/icons/alice"
+: > "$WORK/ldap.log"
+run_sync
+[ -f "$WORK/icons/alice" ] || fail "missing avatar was not restored"
+grep -q $'\tjpegPhoto$' "$WORK/ldap.log" || fail "missing avatar did not trigger a download"
+
+# Non-LDAP users must keep their AccountsService profile and avatar in
+# logged-in users mode.
 printf '[User]\nIcon=%s/dave\nLanguage=fr_FR.UTF-8\n' "$WORK/icons" > "$WORK/users/dave"
 printf 'stale-image' > "$WORK/icons/dave"
-
+printf '[User]\nIcon=/old/bob-icon\nLanguage=es_ES.UTF-8\n' > "$WORK/users/bob"
+: > "$WORK/ldap.log"
 run_sync
+grep -q '^Icon=' "$WORK/users/dave" || fail "non-LDAP user dave lost the Icon entry"
+grep -q '^Language=fr_FR.UTF-8$' "$WORK/users/dave" || fail "non-LDAP user dave lost unrelated settings"
+[ "$(cat "$WORK/icons/dave")" = "stale-image" ] || fail "non-LDAP user dave's icon file was modified"
+grep -q '^Icon=/old/bob-icon$' "$WORK/users/bob" || fail "non-LDAP user bob lost the Icon entry"
+grep -q '^Language=es_ES.UTF-8$' "$WORK/users/bob" || fail "non-LDAP user bob lost unrelated settings"
 
-[ -f "$WORK/users/dave" ] || { echo "user config for removed user was deleted" >&2; exit 1; }
-grep -q '^Language=fr_FR.UTF-8$' "$WORK/users/dave" || { echo "unrelated settings were lost" >&2; exit 1; }
-if grep -q '^Icon=' "$WORK/users/dave"; then
-    echo "avatar of removed LDAP user is still referenced" >&2
-    exit 1
+# A user who is in LDAP but excluded by the filter must be hidden. The config
+# intentionally omits HIDE_FILTERED_USERS to verify the default of true.
+cat > "$WORK/etc/filtered.conf" <<EOF
+LDAP_USER_FILTER="(uid=alice)"
+ONLY_LOCAL_HOMES="true"
+EOF
+printf '[User]\nIcon=/old/carol-icon\nLanguage=de_DE.UTF-8\n' > "$WORK/users/carol"
+: > "$WORK/ldap.log"
+run_sync "$WORK/etc/filtered.conf"
+grep -q '^SystemAccount=true$' "$WORK/users/carol" || fail "filtered LDAP user was not hidden by default"
+if grep -q '^Icon=' "$WORK/users/carol"; then
+    fail "filtered LDAP user still has an Icon entry"
 fi
-[ -f "$WORK/icons/dave" ] || { echo "icon file of removed user was deleted" >&2; exit 1; }
-[ "$(cat "$WORK/icons/dave")" = "stale-image" ] || { echo "icon file was modified" >&2; exit 1; }
+grep -q '^Language=de_DE.UTF-8$' "$WORK/users/carol" || fail "filtered LDAP user lost unrelated settings"
+grep -q '^Icon=/old/bob-icon$' "$WORK/users/bob" || fail "non-LDAP user bob was touched by the filtered run"
 
-# Modus "alle LDAP-Benutzer": lokal angemeldete Konten, die nicht dem Filter
-# entsprechen, muessen trotzdem aktualisiert (ausgeblendet) werden.
-cat > "$WORK/etc/config-all.conf" <<EOF
-LDAP_USER_FILTER="(objectClass=posixAccount)"
+# "All LDAP users" mode additionally processes local non-LDAP accounts and
+# cleans up their stale icon references.
+cat > "$WORK/etc/all.conf" <<EOF
+LDAP_USER_FILTER="(uid=alice)"
 HIDE_FILTERED_USERS="true"
 ONLY_LOCAL_HOMES="false"
 EOF
-rm -f "$WORK/users/bob"
-run_sync "$WORK/etc/config-all.conf"
-grep -q '^SystemAccount=true$' "$WORK/users/bob" || {
-    echo "filtered logged-in user was not hidden in all-users mode" >&2
-    exit 1
-}
-grep -q '^SystemAccount=false$' "$WORK/users/alice" || {
-    echo "allowed user was not updated in all-users mode" >&2
-    exit 1
+run_sync "$WORK/etc/all.conf"
+grep -q '^SystemAccount=true$' "$WORK/users/bob" || fail "non-LDAP local user was not hidden in all-LDAP mode"
+if grep -q '^Icon=' "$WORK/users/dave"; then
+    fail "stale icon reference for non-LDAP user was not removed in all-LDAP mode"
+fi
+grep -q '^Language=fr_FR.UTF-8$' "$WORK/users/dave" || fail "non-LDAP user dave lost unrelated settings"
+
+# HIDE_FILTERED_USERS=false must not hide filtered local accounts, but their
+# stale icon reference may still be cleaned up.
+cat > "$WORK/etc/all-nohide.conf" <<EOF
+LDAP_USER_FILTER="(uid=alice)"
+HIDE_FILTERED_USERS="false"
+ONLY_LOCAL_HOMES="false"
+EOF
+printf '[User]\nIcon=%s/bob\nLanguage=es_ES.UTF-8\n' "$WORK/icons" > "$WORK/users/bob"
+printf 'bob-image' > "$WORK/icons/bob"
+run_sync "$WORK/etc/all-nohide.conf"
+if grep -q '^SystemAccount=true$' "$WORK/users/bob"; then
+    fail "filtered user was hidden with HIDE_FILTERED_USERS=false"
+fi
+grep -q '^Language=es_ES.UTF-8$' "$WORK/users/bob" || fail "filtered user lost unrelated settings"
+[ "$(cat "$WORK/icons/bob")" = "bob-image" ] || fail "icon file was modified with HIDE_FILTERED_USERS=false"
+
+# Debug mode reports checked and updated users on stdout.
+: > "$WORK/ldap.log"
+SYNC_EXTRA_ARGS=(--debug)
+run_sync "$WORK/etc/filtered.conf" \
+    NUBUS_FAKE_TS_ALICE=20261203000000Z \
+    NUBUS_FAKE_PHOTO_ALICE="debug photo" > "$WORK/debug.out"
+SYNC_EXTRA_ARGS=()
+grep -q 'user alice: checking jpegPhoto' "$WORK/debug.out" || fail "debug output does not mention the checked user"
+grep -q 'user alice: avatar updated' "$WORK/debug.out" || fail "debug output does not mention the updated user"
+grep -q 'user carol: not allowed by LDAP_USER_FILTER, hiding from GDM' "$WORK/debug.out" || {
+    fail "debug output does not mention the filtered user"
 }
 
-if NUBUS_FAKE_LDAP_FAIL=1 run_sync; then
-    echo "LDAP failure did not cause a non-zero exit" >&2
-    exit 1
+# On the next debug run the unchanged user is reported as skipped.
+: > "$WORK/ldap.log"
+SYNC_EXTRA_ARGS=(--debug)
+run_sync "$WORK/etc/filtered.conf" NUBUS_FAKE_TS_ALICE=20261203000000Z > "$WORK/debug-unchanged.out"
+SYNC_EXTRA_ARGS=()
+grep -q 'user alice: jpegPhoto unchanged' "$WORK/debug-unchanged.out" || {
+    fail "debug output does not report an unchanged user"
+}
+if grep -q $'\tjpegPhoto$' "$WORK/ldap.log"; then
+    fail "debug run downloaded jpegPhoto for an unchanged user"
+fi
+
+# LDAP failure must cause a non-zero exit status.
+if run_sync "$WORK/etc/simple.conf" NUBUS_FAKE_LDAP_FAIL=1; then
+    fail "LDAP failure did not cause a non-zero exit"
 fi
 
 mv "$WORK/etc/sssd.conf" "$WORK/etc/sssd.conf.bak"
 if run_sync; then
-    echo "missing sssd.conf did not cause a non-zero exit" >&2
-    exit 1
+    fail "missing sssd.conf did not cause a non-zero exit"
 fi
 mv "$WORK/etc/sssd.conf.bak" "$WORK/etc/sssd.conf"
 

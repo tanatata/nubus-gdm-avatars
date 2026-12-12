@@ -2,44 +2,86 @@
 # SPDX-FileCopyrightText: 2026 tanatata
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# Synchronisiert LDAP-Profilbilder aus Univention Nubus in den
+# Synchronizes LDAP profile pictures from Univention Nubus into the
 # Ubuntu AccountsService (GDM3).
 set -euo pipefail
 umask 022
 
-# Pfade und externe Programme. Die NUBUS_*-Variablen erleichtern Tests
-# ohne echte Domain-Anbindung; im Normalbetrieb werden die Defaults genutzt.
+# Paths and external programs. The NUBUS_* variables ease testing without
+# a real domain; defaults are used in normal operation.
 CONFIG_FILE="${NUBUS_CONFIG_FILE:-/etc/nubus-gdm-avatars/config.conf}"
 SSSD_CONF="${NUBUS_SSSD_CONF:-/etc/sssd/sssd.conf}"
 BIND_PW_FILE="${NUBUS_BIND_PW_FILE:-/etc/machine.secret}"
 ICON_DIR="${NUBUS_ICON_DIR:-/var/lib/AccountsService/icons}"
 USER_DIR="${NUBUS_USER_DIR:-/var/lib/AccountsService/users}"
 HOME_ROOT="${NUBUS_HOME_ROOT:-/home}"
+STATE_DIR="${NUBUS_STATE_DIR:-/var/lib/nubus-gdm-avatars}"
+STATE_FILE="$STATE_DIR/timestamps"
 LDAPSEARCH_BIN="${NUBUS_LDAPSEARCH:-ldapsearch}"
 ID_BIN="${NUBUS_ID:-id}"
 LOGGER_BIN="${NUBUS_LOGGER:-logger}"
 BASE64_BIN="${NUBUS_BASE64:-base64}"
 
-# Standardwerte. %LDAP_BASE% wird nach dem Einlesen der SSSD-Konfiguration
-# durch die tatsächliche LDAP-Suchbasis ersetzt.
+# Defaults. %LDAP_BASE% is replaced with the actual LDAP search base after
+# reading the SSSD configuration.
 LDAP_USER_FILTER="(&(objectClass=posixAccount)(uid=*)(memberOf=cn=Domain Users,cn=groups,%LDAP_BASE%)(!(uid=*$))(!(uid=nobody))(!(uid=Administrator)))"
+# Filter used to determine whether a local account exists in LDAP at all.
+LDAP_ALL_USER_FILTER="(&(objectClass=posixAccount)(uid=*))"
 HIDE_FILTERED_USERS="true"
 ONLY_LOCAL_HOMES="true"
+DEBUG="false"
+
+DEBUG_CLI="false"
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --debug)
+            DEBUG_CLI="true"
+            ;;
+        -h|--help)
+            cat <<'EOF'
+Usage: sync-gdm-avatars-from-nubus [--debug]
+
+  --debug   Print per-user progress to stdout (intended for manual runs).
+EOF
+            exit 0
+            ;;
+        *)
+            printf 'sync-gdm-avatars-from-nubus: unknown option: %s\n' "$1" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
 
 if [ -f "$CONFIG_FILE" ]; then
     # shellcheck disable=SC1090
     source "$CONFIG_FILE"
 fi
 
+if [ "$DEBUG_CLI" = "true" ] || [ "${NUBUS_DEBUG:-false}" = "true" ]; then
+    DEBUG="true"
+fi
+
 ERRORS=0
+UPDATED_USERS=0
+UNCHANGED_USERS=0
 
 log() {
     local level="$1"
     shift
+    if [ "$DEBUG" = "true" ]; then
+        printf 'nubus-gdm-avatars: %s: %s\n' "$level" "$*" >&2
+    fi
     if command -v "$LOGGER_BIN" >/dev/null 2>&1; then
         "$LOGGER_BIN" -t nubus-gdm-avatars -p "user.$level" "$*" || true
     else
         printf 'nubus-gdm-avatars: %s\n' "$*" >&2
+    fi
+}
+
+debug() {
+    if [ "$DEBUG" = "true" ]; then
+        printf 'nubus-gdm-avatars: %s\n' "$*"
     fi
 }
 
@@ -57,9 +99,9 @@ sssd_value() {
 
 ldap_query() {
     local filter="$1"
-    local attribute="$2"
+    shift
     "$LDAPSEARCH_BIN" -x -LLL -H "$LDAP_URI" -D "$BIND_DN" \
-        -y "$BIND_PW_FILE" -b "$LDAP_BASE" "$filter" "$attribute"
+        -y "$BIND_PW_FILE" -b "$LDAP_BASE" "$filter" "$@"
 }
 
 ldap_escape() {
@@ -69,6 +111,40 @@ ldap_escape() {
     value=${value//\(/\\28}
     value=${value//\)/\\29}
     printf '%s' "$value"
+}
+
+# Convert the LDIF output of an ldapsearch query for "uid modifyTimestamp"
+# into one "uid<TAB>modifyTimestamp" line per entry.
+parse_ldap_user_timestamps() {
+    awk '
+        function emit_entry() {
+            if (uid != "") {
+                print uid "\t" modify_timestamp
+            }
+            uid = ""
+            modify_timestamp = ""
+        }
+        /^dn: / {
+            emit_entry()
+            next
+        }
+        /^uid: / {
+            sub(/^uid: /, "")
+            uid = $0
+            next
+        }
+        /^modifyTimestamp: / {
+            sub(/^modifyTimestamp: /, "")
+            modify_timestamp = $0
+            next
+        }
+        /^$/ {
+            emit_entry()
+        }
+        END {
+            emit_entry()
+        }
+    '
 }
 
 set_user_account_config() {
@@ -108,8 +184,8 @@ set_user_account_config() {
     mv -f "$tmp_conf" "$user_conf"
 }
 
-# Entfernt nur den Icon=-Eintrag aus einem AccountsService-Profil, ohne die
-# Datei selbst oder das Bild unter $ICON_DIR zu loeschen.
+# Remove only the Icon= entry from an AccountsService profile. The profile
+# file and the image below $ICON_DIR are kept.
 remove_user_icon() {
     local user_conf="$1"
     local tmp_conf
@@ -132,12 +208,12 @@ write_icon() {
     tmp_icon=$(mktemp "${ICON_DIR}/.${username}.XXXXXX")
     if ! printf '%s' "$photo_b64" | "$BASE64_BIN" -d > "$tmp_icon" 2>/dev/null; then
         rm -f "$tmp_icon"
-        log err "Konnte jpegPhoto fuer $username nicht dekodieren"
+        log err "Could not decode jpegPhoto for $username"
         return 1
     fi
     if [ ! -s "$tmp_icon" ]; then
         rm -f "$tmp_icon"
-        log err "Leeres jpegPhoto fuer $username"
+        log err "Empty jpegPhoto for $username"
         return 1
     fi
 
@@ -145,8 +221,38 @@ write_icon() {
     mv -f "$tmp_icon" "$target"
 }
 
+declare -A CACHED_TS=()
+
+load_state() {
+    local state_user state_ts
+
+    if [ ! -r "$STATE_FILE" ]; then
+        return 0
+    fi
+    while IFS=$'\t' read -r state_user state_ts; do
+        [ -n "$state_user" ] || continue
+        CACHED_TS["$state_user"]="$state_ts"
+    done < "$STATE_FILE"
+}
+
+save_state() {
+    local tmp_state state_user
+
+    tmp_state=$(mktemp "${STATE_DIR}/.timestamps.XXXXXX")
+    {
+        if [ "${#CACHED_TS[@]}" -gt 0 ]; then
+            for state_user in "${!CACHED_TS[@]}"; do
+                [ -n "$state_user" ] || continue
+                printf '%s\t%s\n' "$state_user" "${CACHED_TS[$state_user]}"
+            done | LC_ALL=C sort
+        fi
+    } > "$tmp_state"
+    chmod 644 "$tmp_state"
+    mv -f "$tmp_state" "$STATE_FILE"
+}
+
 if [ ! -r "$SSSD_CONF" ]; then
-    log err "Kann $SSSD_CONF nicht lesen"
+    log err "Cannot read $SSSD_CONF"
     exit 1
 fi
 
@@ -155,28 +261,90 @@ LDAP_BASE=$(sssd_value ldap_search_base)
 BIND_DN=$(sssd_value ldap_default_bind_dn)
 
 if [ -z "$LDAP_URI" ] || [ -z "$LDAP_BASE" ] || [ -z "$BIND_DN" ] || [ ! -r "$BIND_PW_FILE" ]; then
-    log err "LDAP-Verbindungsdaten oder $BIND_PW_FILE fehlen"
+    log err "LDAP connection settings or $BIND_PW_FILE are missing"
     exit 1
 fi
 
-# Platzhalter %LDAP_BASE% in konfigurierten Filtern durch die Suchbasis aus
-# sssd.conf ersetzen, damit keine statische Domaenen-DN gepflegt werden muss.
+# Replace the %LDAP_BASE% placeholder in configured filters with the search
+# base from sssd.conf, so no static domain DN needs to be maintained.
 LDAP_USER_FILTER=${LDAP_USER_FILTER//%LDAP_BASE%/$LDAP_BASE}
 
-mkdir -p "$ICON_DIR" "$USER_DIR"
+mkdir -p "$ICON_DIR" "$USER_DIR" "$STATE_DIR"
+load_state
 
-if ! LDAP_LDIF=$(ldap_query "$LDAP_USER_FILTER" uid); then
-    log err "LDAP-Benutzerabfrage fehlgeschlagen"
+if ! ALLOWED_LDIF=$(ldap_query "$LDAP_USER_FILTER" uid modifyTimestamp); then
+    log err "LDAP user query failed"
+    exit 1
+fi
+if ! ALL_LDAP_LDIF=$(ldap_query "$LDAP_ALL_USER_FILTER" uid modifyTimestamp); then
+    log err "LDAP query for all users failed"
     exit 1
 fi
 
-ALLOWED_USERS=$(printf '%s\n' "$LDAP_LDIF" | awk '/^uid: / {print $2}')
+declare -A ALLOWED_SET=()
+declare -A LDAP_USER_SET=()
+declare -A LDAP_TS=()
 
-# Prueft, ob ein lokaler Kontoname (ggf. mit Domainsuffix) dem LDAP-Filter
-# entspricht.
+while IFS=$'\t' read -r ldap_uid ldap_ts; do
+    [ -n "$ldap_uid" ] || continue
+    ALLOWED_SET["$ldap_uid"]=1
+    if [ -n "$ldap_ts" ]; then
+        LDAP_TS["$ldap_uid"]="$ldap_ts"
+    fi
+done < <(printf '%s\n' "$ALLOWED_LDIF" | parse_ldap_user_timestamps)
+
+while IFS=$'\t' read -r ldap_uid ldap_ts; do
+    [ -n "$ldap_uid" ] || continue
+    LDAP_USER_SET["$ldap_uid"]=1
+    if [ -z "${LDAP_TS[$ldap_uid]:-}" ] && [ -n "$ldap_ts" ]; then
+        LDAP_TS["$ldap_uid"]="$ldap_ts"
+    fi
+done < <(printf '%s\n' "$ALL_LDAP_LDIF" | parse_ldap_user_timestamps)
+
+# Allowed accounts are by definition present in LDAP, even if a restrictive
+# LDAP_ALL_USER_FILTER does not return them.
+if [ "${#ALLOWED_SET[@]}" -gt 0 ]; then
+    for ldap_uid in "${!ALLOWED_SET[@]}"; do
+        LDAP_USER_SET["$ldap_uid"]=1
+    done
+fi
+
+debug "found ${#ALLOWED_SET[@]} allowed LDAP user(s) and ${#LDAP_USER_SET[@]} LDAP user(s) in total"
+
+# Check whether a local account name (possibly with a domain suffix) matches
+# the LDAP filter.
 user_is_allowed() {
     local uid_short="${1%%@*}"
-    [ -n "$ALLOWED_USERS" ] && printf '%s\n' "$ALLOWED_USERS" | grep -Fxq -- "$uid_short"
+    [ -n "${ALLOWED_SET[$uid_short]:-}" ]
+}
+
+# Check whether a local account name (possibly with a domain suffix) exists
+# in LDAP at all.
+user_in_ldap() {
+    local uid_short="${1%%@*}"
+    [ -n "${LDAP_USER_SET[$uid_short]:-}" ]
+}
+
+# Skip downloading jpegPhoto if the LDAP object has not been modified since
+# the last successful sync and the AccountsService entry is still intact.
+avatar_is_current() {
+    local username="$1"
+    local uid_short="${username%%@*}"
+    local current_ts="${LDAP_TS[$uid_short]:-}"
+    local cached_ts="${CACHED_TS[$uid_short]:-}"
+    local user_conf="$USER_DIR/$username"
+    local icon_path
+
+    [ -n "$current_ts" ] || return 1
+    [ "$current_ts" = "$cached_ts" ] || return 1
+    [ -f "$user_conf" ] || return 1
+    grep -Fxq 'SystemAccount=false' "$user_conf" || return 1
+
+    if grep -q '^Icon=' "$user_conf"; then
+        icon_path=$(sed -n 's/^Icon=//p' "$user_conf" | head -n 1)
+        [ -n "$icon_path" ] && [ -f "$icon_path" ] || return 1
+    fi
+    return 0
 }
 
 sync_user_avatar() {
@@ -185,16 +353,30 @@ sync_user_avatar() {
     local escaped_uid
     local photo_b64=""
     local target_icon=""
+    local current_ts="${LDAP_TS[$uid_short]:-}"
+    local cached_ts="${CACHED_TS[$uid_short]:-}"
+    local sync_ok=1
 
     if ! user_is_allowed "$username"; then
         if [ "$HIDE_FILTERED_USERS" = "true" ]; then
+            debug "user $username: not allowed by LDAP_USER_FILTER, hiding from GDM"
             if ! set_user_account_config "$username" "" "true"; then
-                log err "Konnte AccountsService-Eintrag fuer $username nicht schreiben"
+                log err "Could not write AccountsService entry for $username"
                 ERRORS=$((ERRORS + 1))
             fi
+        else
+            debug "user $username: not allowed by LDAP_USER_FILTER, not hiding (HIDE_FILTERED_USERS=false)"
         fi
         return 0
     fi
+
+    if avatar_is_current "$username"; then
+        UNCHANGED_USERS=$((UNCHANGED_USERS + 1))
+        debug "user $username: jpegPhoto unchanged (modifyTimestamp $current_ts), skipping download"
+        return 0
+    fi
+
+    debug "user $username: checking jpegPhoto (modifyTimestamp ${current_ts:-unknown}, cached ${cached_ts:-none})"
 
     escaped_uid=$(ldap_escape "$uid_short")
     if ! photo_b64=$(ldap_query "(uid=$escaped_uid)" jpegPhoto | awk '
@@ -202,7 +384,7 @@ sync_user_avatar() {
         /^ / && flag { print substr($0, 2); next }
         { flag = 0 }
     ' | tr -d '\n'); then
-        log err "jpegPhoto-Abfrage fuer $username fehlgeschlagen"
+        log err "jpegPhoto query for $username failed"
         ERRORS=$((ERRORS + 1))
         return 0
     fi
@@ -212,17 +394,29 @@ sync_user_avatar() {
             target_icon="$ICON_DIR/$username"
         else
             ERRORS=$((ERRORS + 1))
+            sync_ok=0
         fi
+    else
+        debug "user $username: no jpegPhoto in LDAP, removing avatar reference"
     fi
 
     if ! set_user_account_config "$username" "$target_icon" "false"; then
-        log err "Konnte AccountsService-Eintrag fuer $username nicht schreiben"
+        log err "Could not write AccountsService entry for $username"
         ERRORS=$((ERRORS + 1))
+        sync_ok=0
+    fi
+
+    if [ "$sync_ok" -eq 1 ]; then
+        if [ -n "$current_ts" ]; then
+            CACHED_TS["$uid_short"]="$current_ts"
+        fi
+        UPDATED_USERS=$((UPDATED_USERS + 1))
+        debug "user $username: avatar updated"
     fi
 }
 
-# Lokale Konten ermitteln: ein vorhandenes Home-Verzeichnis zeigt an, dass sich
-# der Benutzer mindestens einmal angemeldet hat.
+# Determine local accounts: an existing home directory means the user has
+# logged in at least once.
 LOCAL_USERS=()
 for USER_HOME in "$HOME_ROOT"/*; do
     [ -d "$USER_HOME" ] || continue
@@ -231,35 +425,44 @@ for USER_HOME in "$HOME_ROOT"/*; do
     LOCAL_USERS+=("$USERNAME")
 done
 
-PROCESSED_USERS=" "
+declare -A PROCESSED_USERS=()
+
 process_user() {
     local username="$1"
-    case " $PROCESSED_USERS " in
-        *" $username "*) return 0 ;;
-    esac
-    PROCESSED_USERS+="$username "
+    if [ -n "${PROCESSED_USERS[$username]:-}" ]; then
+        return 0
+    fi
+    PROCESSED_USERS["$username"]=1
     sync_user_avatar "$username"
 }
 
 if [ "$ONLY_LOCAL_HOMES" = "true" ]; then
-    # Modus "nur angemeldete Benutzer": Es werden ausschliesslich Konten mit
-    # vorhandenem Home-Verzeichnis verarbeitet. Auch Konten, die dem Filter
-    # nicht (mehr) entsprechen, werden aktualisiert (ausgeblendet bzw. Icon
-    # entfernt).
+    # "Logged-in users" mode: only accounts with an existing home directory
+    # are processed. Accounts that are not present in LDAP at all are left
+    # completely untouched, so local-only accounts keep their GDM entry and
+    # avatar. Accounts that are in LDAP but do not match the filter are still
+    # hidden or have their avatar reference removed.
+    debug "mode: only accounts with a local home directory; accounts absent from LDAP are left untouched"
     if [ "${#LOCAL_USERS[@]}" -gt 0 ]; then
         for USERNAME in "${LOCAL_USERS[@]}"; do
+            if ! user_in_ldap "$USERNAME"; then
+                debug "user $USERNAME: not present in LDAP, leaving untouched"
+                continue
+            fi
             process_user "$USERNAME"
         done
     fi
 else
-    # Modus "alle LDAP-Benutzer": alle erlaubten LDAP-Konten sowie zusaetzlich
-    # lokal angemeldete Konten, die nicht dem Filter entsprechen, damit deren
-    # Anzeige ebenfalls aktualisiert wird.
-    while IFS= read -r UID_ENTRY; do
-        [ -n "$UID_ENTRY" ] || continue
-        "$ID_BIN" "$UID_ENTRY" >/dev/null 2>&1 || continue
-        process_user "$UID_ENTRY"
-    done <<< "$ALLOWED_USERS"
+    # "All LDAP users" mode: process every allowed LDAP account, plus all
+    # logged-in local accounts so that filtered or non-LDAP local accounts are
+    # updated as well.
+    debug "mode: all allowed LDAP accounts plus logged-in local accounts"
+    if [ "${#ALLOWED_SET[@]}" -gt 0 ]; then
+        for UID_ENTRY in "${!ALLOWED_SET[@]}"; do
+            "$ID_BIN" "$UID_ENTRY" >/dev/null 2>&1 || continue
+            process_user "$UID_ENTRY"
+        done
+    fi
 
     if [ "${#LOCAL_USERS[@]}" -gt 0 ]; then
         for USERNAME in "${LOCAL_USERS[@]}"; do
@@ -268,10 +471,9 @@ else
     fi
 fi
 
-# Konten, die nicht mehr im LDAP bzw. nicht mehr im Filter enthalten sind,
-# duerfen im GDM nicht mehr mit Profilbild erscheinen. Es werden keine Dateien
-# geloescht: nur der Icon=-Eintrag wird entfernt, das Bild unter $ICON_DIR
-# bleibt erhalten.
+# Accounts that are no longer in LDAP or no longer match the filter must no
+# longer appear in GDM with a profile picture. No files are deleted: only the
+# Icon= entry is removed, and the image below $ICON_DIR is kept.
 cleanup_stale_icons() {
     local user_conf username
 
@@ -284,18 +486,27 @@ cleanup_stale_icons() {
         if user_is_allowed "$username"; then
             continue
         fi
+        if [ "$ONLY_LOCAL_HOMES" = "true" ] && ! user_in_ldap "$username"; then
+            debug "user $username: not present in LDAP, leaving AccountsService profile untouched"
+            continue
+        fi
         grep -q '^Icon=' "$user_conf" || continue
+        debug "user $username: no longer allowed by LDAP_USER_FILTER, removing avatar reference"
         if ! remove_user_icon "$user_conf"; then
-            log err "Konnte Icon-Eintrag fuer $username nicht entfernen"
+            log err "Could not remove Icon entry for $username"
             ERRORS=$((ERRORS + 1))
         fi
     done
 }
+
 cleanup_stale_icons
+save_state
+
+debug "sync finished: ${#PROCESSED_USERS[@]} user(s) processed, $UPDATED_USERS updated, $UNCHANGED_USERS unchanged"
 
 if [ "$ERRORS" -gt 0 ]; then
-    log err "Sync mit $ERRORS Fehlern beendet"
+    log err "Sync finished with $ERRORS error(s)"
     exit 1
 fi
 
-log info "Sync erfolgreich beendet"
+log info "Sync finished successfully"

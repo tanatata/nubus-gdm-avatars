@@ -1,7 +1,7 @@
 version = 1
 
-# Dateien, die aus technischen Gruenden keinen SPDX-Kommentar enthalten
-# koennen (Debian-Formate, PAM-Profil, Roff, Lizenztext).
+# Files that cannot carry an SPDX comment for technical reasons
+# (Debian formats, PAM profile, Roff, license text).
 [[annotations]]
 path = [
     "LICENSE",

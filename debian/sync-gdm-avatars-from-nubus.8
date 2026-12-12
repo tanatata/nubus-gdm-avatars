@@ -1,8 +1,9 @@
-.TH SYNC\-GDM\-AVATARS\-FROM\-NUBUS 8 "2026-12-08" "nubus-gdm-avatars" "System Administration"
+.TH SYNC\-GDM\-AVATARS\-FROM\-NUBUS 8 "2026-12-12" "nubus-gdm-avatars" "System Administration"
 .SH NAME
 sync\-gdm\-avatars\-from\-nubus \- synchronize Univention Nubus LDAP avatars into the Ubuntu AccountsService
 .SH SYNOPSIS
 .B sync\-gdm\-avatars\-from\-nubus
+.RB [ \-\-debug ]
 .SH DESCRIPTION
 .B sync\-gdm\-avatars\-from\-nubus
 reads the LDAP connection settings from
@@ -22,54 +23,86 @@ and
 in the matching files below
 .IR /var/lib/AccountsService/users/ .
 .PP
+The LDAP
+.I modifyTimestamp
+of each user is cached in
+.IR /var/lib/nubus\-gdm\-avatars/timestamps .
+On later runs,
+.I jpegPhoto
+is only downloaded when the LDAP object has changed or the AccountsService
+profile or icon file is missing. If
+.I modifyTimestamp
+is unavailable, the avatar is downloaded on every run.
+.PP
 Accounts that do not match the filter, for example machine accounts ending in
 .BR $ ,
 .BR nobody ,
 or
 .BR Administrator ,
-can be hidden from the GDM login screen by setting
-.B HIDE_FILTERED_USERS
-to
-.BR true .
+are hidden from the GDM login screen by default
+.RB ( HIDE_FILTERED_USERS=true ).
 .PP
-Accounts that are no longer present in LDAP, or no longer match the filter, keep
-their files below
+LDAP accounts that are no longer allowed by the filter keep their files below
 .IR /var/lib/AccountsService/users/
 and
 .IR /var/lib/AccountsService/icons/ ;
 only the
 .I Icon=
 entry is removed, so GDM shows the default picture again. No files are
-deleted.
+deleted. In the default logged-in users mode, accounts that are absent from
+LDAP are not modified at all.
 .PP
 .B ONLY_LOCAL_HOMES
 selects the synchronization mode. With the default
 .BR true ,
 only accounts that have a home directory below
 .I /home
-are processed (users who have logged in at least once); logged-in accounts that
-do not match the filter are still updated. With
+are processed (users who have logged in at least once). Accounts that are not
+present in LDAP at all are left completely untouched. Accounts that are in LDAP
+but do not match the filter are still updated (hidden or with their
+.I Icon=
+entry removed). With
 .BR false ,
-all allowed LDAP accounts are processed in addition to logged-in accounts that
-do not match the filter.
+all allowed LDAP accounts are processed in addition to logged-in local
+accounts.
 .PP
 The script is normally executed by
 .BR nubus\-gdm\-avatars.service
 via a systemd timer, once during package installation, and at interactive login
-through a PAM profile. It is not intended to be run interactively.
+through a PAM profile. It can also be run manually with
+.BR \-\-debug
+to follow the synchronization on stdout.
+.SH OPTIONS
+.TP
+.BR \-\-debug
+Print per-user progress to stdout, for example which users are checked for an
+updated
+.I jpegPhoto
+and which avatars were updated. Intended for manual runs; the same behavior can
+be enabled with
+.BR DEBUG=true
+in the configuration file.
 .SH FILES
 .TP
 .I /etc/nubus\-gdm\-avatars/config.conf
 Configuration file providing
 .BR LDAP_USER_FILTER ,
 .BR HIDE_FILTERED_USERS ,
+.BR ONLY_LOCAL_HOMES ,
 and
-.BR ONLY_LOCAL_HOMES .
+.BR DEBUG .
 The placeholder
 .B %LDAP_BASE%
 in the filter is replaced with the LDAP search base taken from
 .IR /etc/sssd/sssd.conf .
 Local changes to this file are preserved across package upgrades.
+.TP
+.I /var/lib/nubus\-gdm\-avatars/timestamps
+Cache of the last successfully synchronized LDAP
+.I modifyTimestamp
+per user. It avoids repeated
+.I jpegPhoto
+downloads and can be deleted to force a full resynchronization.
 .TP
 .I /etc/sssd/sssd.conf
 SSSD configuration created during the domain join. Provides
@@ -88,6 +121,7 @@ All paths and helper binaries can be overridden for testing:
 .BR NUBUS_ICON_DIR ,
 .BR NUBUS_USER_DIR ,
 .BR NUBUS_HOME_ROOT ,
+.BR NUBUS_STATE_DIR ,
 .BR NUBUS_LDAPSEARCH ,
 .BR NUBUS_ID ,
 .BR NUBUS_LOGGER ,

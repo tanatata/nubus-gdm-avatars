@@ -25,6 +25,8 @@ accounts (such as machine accounts ending in `$`) from the login list.
 - `/etc/dconf/db/gdm.d/99-nubus-gdm-avatars`: enables the user list in GDM3
 - `/usr/share/pam-configs/nubus-gdm-avatars`: triggers a sync at login
 - `/usr/lib/systemd/system/nubus-gdm-avatars.service` & `.timer`: automated sync
+- `/var/lib/nubus-gdm-avatars/timestamps`: cache of the last synchronized
+  LDAP `modifyTimestamp` per user (created at runtime)
 
 ## Integration with univention-domain-join
 
@@ -50,16 +52,25 @@ and writes:
 - `Icon=...` and `SystemAccount=false` to
   `/var/lib/AccountsService/users/<user>`.
 
-Users that do not match the filter are hidden from GDM with
-`SystemAccount=true`.
+The script stores each user's LDAP `modifyTimestamp` in
+`/var/lib/nubus-gdm-avatars/timestamps`. On subsequent runs, `jpegPhoto` is
+only downloaded when the LDAP object has a different modification timestamp or
+the AccountsService entry (profile or icon file) is missing or incomplete. This
+keeps the hourly synchronization cheap even in larger environments. If the
+LDAP server does not provide `modifyTimestamp`, the avatar is downloaded on
+every run.
 
-Accounts that are no longer present in LDAP, or no longer match the filter, no
-longer show a profile picture in GDM: the `Icon=` entry is removed from the
-AccountsService profile. **No files are deleted** — neither the profile below
+Users that do not match the filter are hidden from GDM with
+`SystemAccount=true` (see `HIDE_FILTERED_USERS`).
+
+LDAP accounts that no longer match the filter no longer show a profile picture
+in GDM: the `Icon=` entry is removed from the AccountsService profile. **No
+files are deleted** — neither the profile below
 `/var/lib/AccountsService/users/` nor the image below
 `/var/lib/AccountsService/icons/`; GDM simply falls back to the default
 picture. If such an account is added again later, the stored image is
-immediately available again.
+immediately available again. In the default "logged-in users" mode, local
+accounts that are absent from LDAP are not modified at all.
 
 The dconf entry `disable-user-list=false` is compiled into the GDM database
 with `dconf update` on installation and removal. The PAM profile is enabled via
@@ -77,25 +88,28 @@ by debhelper, so custom changes are preserved across package upgrades.
   system accounts. The `%LDAP_BASE%` placeholder is replaced at runtime with
   the LDAP search base from `/etc/sssd/sssd.conf`:
   `LDAP_USER_FILTER="(&(objectClass=posixAccount)(uid=*)(memberOf=cn=Domain Users,cn=groups,%LDAP_BASE%)(!(uid=*$))(!(uid=nobody))(!(uid=Administrator)))"`
-- `HIDE_FILTERED_USERS`: `true` sets `SystemAccount=true` for filtered local
-  accounts.
+- `HIDE_FILTERED_USERS`: `true` (default) sets `SystemAccount=true` for
+  filtered local accounts.
 - `ONLY_LOCAL_HOMES`: selects the synchronization mode (see below).
+- `DEBUG`: `true` prints per-user progress to stdout. It is mainly intended for
+  manual runs and can also be enabled with `--debug` (see below).
 
 ### Synchronization modes
 
 - **`ONLY_LOCAL_HOMES="true"` (default, "logged-in users" mode):** Only
   accounts that already have a home directory below `/home` are processed —
   i.e. users who have logged in at least once. Profile pictures are only
-  synchronized for these accounts. At the same time, logged-in accounts that
-  do not (or no longer) match the LDAP filter are still updated: they are
-  hidden according to `HIDE_FILTERED_USERS` and their `Icon=` entry is
-  removed. The script does not abort just because a local account is not part
-  of the filter.
-- **`ONLY_LOCAL_HOMES="false"` ("all LDAP users" mode):** In addition to all
-  allowed LDAP accounts, locally logged-in accounts that do not match the
-  filter are processed as well, so their GDM entry stays up to date.
+  synchronized for these accounts. Accounts that are **not present in LDAP at
+  all are left completely untouched**: their AccountsService profile, `Icon=`
+  entry and avatar file are neither changed nor removed. Logged-in accounts
+  that are in LDAP but do not (or no longer) match the filter are still
+  updated: they are hidden according to `HIDE_FILTERED_USERS` and their
+  `Icon=` entry is removed.
+- **`ONLY_LOCAL_HOMES="false"` ("all LDAP users" mode):** All allowed LDAP
+  accounts are processed. In addition, locally logged-in accounts are processed
+  as well, including accounts that do not match the filter.
 
-In both modes, accounts that are no longer present in LDAP only lose their
+In both modes, LDAP accounts that no longer match the filter only lose their
 picture reference in the AccountsService; no files are deleted.
 
 ## Verifying
@@ -129,6 +143,31 @@ sudo ldapsearch -x -LLL \
 If the UCS environment requires StartTLS, add `-Z` to the `ldapsearch`
 invocation.
 
+## Debugging a manual run
+
+Run the synchronization script manually with `--debug` (or set `DEBUG="true"`
+in the configuration file) to see which users are checked and which avatars are
+updated. The progress output is written to stdout:
+
+```bash
+sudo /usr/bin/sync-gdm-avatars-from-nubus --debug
+```
+
+Example output:
+
+```text
+nubus-gdm-avatars: found 42 allowed LDAP user(s) and 57 LDAP user(s) in total
+nubus-gdm-avatars: mode: only accounts with a local home directory; accounts absent from LDAP are left untouched
+nubus-gdm-avatars: user alice: checking jpegPhoto (modifyTimestamp 20261210120000Z, cached none)
+nubus-gdm-avatars: user alice: avatar updated
+nubus-gdm-avatars: user bob: jpegPhoto unchanged (modifyTimestamp 20261201093000Z), skipping download
+nubus-gdm-avatars: user carol: not allowed by LDAP_USER_FILTER, hiding from GDM
+nubus-gdm-avatars: sync finished: 3 user(s) processed, 1 updated, 1 unchanged
+```
+
+A user's timestamp is only cached after a successful update, so a failed
+update is retried on the next run.
+
 ## Prebuilt packages (binary and source)
 
 Prebuilt packages for Ubuntu 26.04 are built by GitHub Actions and can be
@@ -156,12 +195,12 @@ sudo apt install build-essential debhelper
 dpkg-buildpackage -us -uc
 ```
 
-This produces, among others, `../nubus-gdm-avatars_0.9.0_all.deb`.
+This produces, among others, `../nubus-gdm-avatars_0.9.1_all.deb`.
 
 ## Installation
 
 ```bash
-sudo apt install ../nubus-gdm-avatars_0.9.0_all.deb
+sudo apt install ../nubus-gdm-avatars_0.9.1_all.deb
 ```
 
 ## Tests

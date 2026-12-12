@@ -20,9 +20,9 @@ jobs:
       image: ubuntu:26.04
 
     steps:
-      # JavaScript-Actions (checkout, upload-artifact, gh-release) benoetigen
-      # Node.js im Container.
-      - name: Build-Tools und Node.js installieren
+      # JavaScript actions (checkout, upload-artifact, gh-release) need
+      # Node.js inside the container.
+      - name: Install build tools and Node.js
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -38,10 +38,10 @@ jobs:
             lintian \
             reuse
 
-      - name: Repository auschecken
+      - name: Check out repository
         uses: actions/checkout@v7
 
-      - name: Build-Abhaengigkeiten installieren
+      - name: Install build dependencies
         run: |
           DEBIAN_FRONTEND=noninteractive mk-build-deps \
             --install \
@@ -49,35 +49,35 @@ jobs:
             --tool "apt-get -o Debug::pkgProblemResolver=yes --no-install-recommends -y" \
             debian/control
 
-      - name: Tests ausfuehren
+      - name: Run tests
         run: ./tests/run-tests.sh
 
-      - name: REUSE-Konformitaet pruefen
+      - name: Check REUSE compliance
         run: reuse lint
 
-      # dpkg-buildpackage legt die Artefakte im Elternverzeichnis des
-      # Workspace ab. upload-artifact akzeptiert nur Pfade innerhalb des
-      # Workspace, daher werden sie anschliessend nach artifacts/ verschoben.
-      # Ohne -b baut dpkg-buildpackage sowohl das Quellpaket (.dsc,
-      # .tar.xz) als auch das Binaerpaket (.deb).
-      - name: Debian-Paket (Binär- und Quellpaket) bauen
+      # dpkg-buildpackage writes the artifacts to the parent directory of the
+      # workspace. upload-artifact only accepts paths inside the workspace, so
+      # they are moved to artifacts/ afterwards. Without -b, dpkg-buildpackage
+      # builds both the source package (.dsc, .tar.xz) and the binary package
+      # (.deb).
+      - name: Build Debian package (binary and source)
         run: |
           dpkg-buildpackage -us -uc
           rm -rf artifacts
           mkdir -p artifacts
           mv ../*.deb ../*.buildinfo ../*.changes ../*.dsc ../*.tar.* artifacts/
 
-      - name: Paket pruefen (lintian)
+      - name: Check package with lintian
         run: lintian --fail-on error artifacts/*.deb
 
-      - name: Gebaute Pakete als Artifact sichern
+      - name: Upload built packages as artifact
         uses: actions/upload-artifact@v7
         with:
           name: nubus-gdm-avatars-ubuntu-26.04
           path: artifacts/
           if-no-files-found: error
 
-      - name: Gebaute Pakete an das Release anhaengen
+      - name: Attach built packages to the release
         if: github.event_name == 'release'
         uses: softprops/action-gh-release@v3
         with:

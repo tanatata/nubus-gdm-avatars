@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 tanatata
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Verzeichnis fuer debhelper-/dpkg-buildpackage-Artefakte
+# Directory for debhelper/dpkg-buildpackage artifacts
 *.deb
 *.changes
 *.buildinfo

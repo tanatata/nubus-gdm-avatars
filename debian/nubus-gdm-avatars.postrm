@@ -12,4 +12,8 @@ if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
     fi
 fi
 
+if [ "$1" = "purge" ]; then
+    rm -rf /var/lib/nubus-gdm-avatars
+fi
+
 #DEBHELPER#
