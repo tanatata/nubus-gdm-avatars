@@ -27,14 +27,19 @@ in the matching files below
 .PP
 The LDAP
 .I modifyTimestamp
-of each user is cached in
+and whether a photo was present are cached in
 .IR /var/lib/nubus\-gdm\-avatars/timestamps .
 On later runs,
 .I jpegPhoto
 is only downloaded when the LDAP object has changed or the AccountsService
-profile or icon file is missing. If
+profile or icon file is missing or incomplete (for example an empty icon file
+or a missing
+.I Icon=
+entry when a photo was cached). If
 .I modifyTimestamp
-is unavailable, the avatar is downloaded on every run.
+is unavailable, the avatar is downloaded on every run. A failed icon write or
+decode leaves the existing profile and icon intact and is retried on the next
+run.
 .PP
 When the filter is enforced, accounts that do not match it, for example
 machine accounts ending in
@@ -125,9 +130,10 @@ Local changes to this file are preserved across package upgrades.
 .I /var/lib/nubus\-gdm\-avatars/timestamps
 Cache of the last successfully synchronized LDAP
 .I modifyTimestamp
-per user. It avoids repeated
+and whether a photo was present per user. It avoids repeated
 .I jpegPhoto
-downloads and can be deleted to force a full resynchronization.
+downloads and can be deleted to force a full resynchronization. Lines from
+older versions without the photo flag are re-checked once and upgraded.
 .TP
 .I /etc/sssd/sssd.conf
 SSSD configuration created during the domain join. Provides
@@ -155,8 +161,9 @@ and
 .BR NUBUS_TIMEOUT .
 .SH EXIT STATUS
 The script exits with status 0 on success and with a non\-zero status if the
-SSSD configuration or machine secret is missing, an LDAP query fails or times
-out, or any account could not be updated.
+SSSD configuration or machine secret is missing, an LDAP query fails, times
+out or returns malformed/unsupported data, or any account or state file could
+not be updated.
 .SH SEE ALSO
 .BR systemctl (1),
 .BR sssd.conf (5),

@@ -61,10 +61,15 @@ must not appear on the login screen (machine accounts ending in `$`, `nobody`,
   independent of group membership. Do not reintroduce mandatory filter
   enforcement as the default.
 - **Change detection:** the script queries `modifyTimestamp` and caches it per
-  user in `/var/lib/nubus-gdm-avatars/timestamps`. `jpegPhoto` is only
-  downloaded when the timestamp changed or the AccountsService profile/icon is
-  missing. Delete the cache file to force a full resynchronization. Never
-  download avatars unconditionally on every timer run.
+  user in `/var/lib/nubus-gdm-avatars/timestamps` as
+  `uid<TAB>modifyTimestamp<TAB>has_photo` (`1` if a photo was written, `0` if
+  the user had no photo). `jpegPhoto` is only downloaded when the timestamp
+  changed or the AccountsService profile/icon is missing or incomplete: a
+  cached photo requires an `Icon=` entry and a non-empty icon file, while a
+  cached no-photo state expects no `Icon=` entry. Legacy two-column state
+  lines are treated as unknown and re-checked once. Delete the cache file to
+  force a full resynchronization. Never download avatars unconditionally on
+  every timer run.
 - **Stale accounts:** when the filter is enforced, LDAP accounts that no longer
   match it lose only the `Icon=` entry in their AccountsService profile so GDM
   shows the default picture. Never delete the profile or the icon file; keep
@@ -72,8 +77,17 @@ must not appear on the login screen (machine accounts ending in `$`, `nobody`,
   LDAP are not modified at all.
 - **AccountsService output:** icons in
   `/var/lib/AccountsService/icons/<user>`, `Icon=` and `SystemAccount=` in
-  `/var/lib/AccountsService/users/<user>`. Writes are atomic (temp file +
-  rename), files end up mode 0644.
+  `/var/lib/AccountsService/users/<user>`. Writes are atomic (checked temp
+  file creation, `chmod` and `mv`, with temp cleanup on failure), files end up
+  mode 0644. A failed icon download/decode/write leaves the existing profile,
+  `Icon=` entry and icon intact and does not cache the timestamp/photo state;
+  profile or state write failures are counted and reported.
+- **LDAP parsing and cleanup errors:** LDAP LDIF timestamp output is parsed
+  with checked exit status; unsupported base64-encoded `uid`/`modifyTimestamp`
+  values are rejected instead of yielding an empty user list, and
+  `ldif-wrap=no` avoids folded attribute values. In stale-icon cleanup,
+  `grep` exit 1 means "no `Icon=` entry" while exit codes >=2 are logged as
+  read errors and fail the run.
 - **Licensing:** all files are `GPL-2.0-or-later`, REUSE-compliant
   (SPDX headers in files, `LICENSES/GPL-2.0-or-later.txt`, `REUSE.toml` for
   formats without comment support, DEP-5 `debian/copyright` with `GPL-2+`).
@@ -87,8 +101,9 @@ must not appear on the login screen (machine accounts ending in `$`, `nobody`,
   `IGNORE_LDAP_FILTER` (default `true`), `HIDE_FILTERED_USERS` (default
   `true`), `ONLY_LOCAL_HOMES`, `LDAP_TIMEOUT` (default `5`), `DEBUG`.
 - `/var/lib/nubus-gdm-avatars/timestamps`: runtime cache of the last
-  successfully synchronized `modifyTimestamp` per user (created by the
-  service's `StateDirectory`; safe to delete).
+  successfully synchronized `modifyTimestamp` and photo presence
+  (`has_photo`) per user (created by the service's `StateDirectory`; safe to
+  delete).
 - `etc/dconf/db/gdm.d/99-nubus-gdm-avatars`: enables the GDM user list
   (`disable-user-list=false`), compiled with `dconf update` in maintainer
   scripts.
@@ -122,10 +137,13 @@ must not appear on the login screen (machine accounts ending in `$`, `nobody`,
   `logger`; covers avatar writing, filtering, stale icon removal, both sync
   modes (incl. non-LDAP accounts left untouched, filter ignored and filter
   enforced), `HIDE_FILTERED_USERS` default, `modifyTimestamp` change detection
-  (no download for unchanged users, restore of missing icons), debug output,
-  LDAP failure and timeout handling (including fail-fast per-user queries),
-  asynchronous PAM trigger, missing `sssd.conf`, and the Domain Users filter
-  incl. `%LDAP_BASE%` substitution.
+  (no download for unchanged users, restore of missing/empty icons and missing
+  `Icon=` entries, migration of legacy state), failed icon decode and
+  `chmod`/`mv` cleanup preserving existing files, stale-icon read-error
+  handling, LDAP parser failure/base64 rejection, debug output, LDAP failure
+  and timeout handling (including fail-fast per-user queries), asynchronous
+  PAM trigger, missing `sssd.conf`, and the Domain Users filter incl.
+  `%LDAP_BASE%` substitution.
   Use `TMPDIR` to relocate its work directory.
 - `reuse lint` – must report no missing licensing information.
 - Always run the tests before committing. A full `dpkg-buildpackage -us -uc -b`

@@ -127,6 +127,7 @@ ldap_query() {
         "$LDAPSEARCH_BIN" -x -LLL -H "$LDAP_URI" -D "$BIND_DN" \
         -y "$BIND_PW_FILE" -b "$LDAP_BASE" \
         -o "nettimeout=${LDAP_TIMEOUT}" \
+        -o ldif-wrap=no \
         "$filter" "$@"
 }
 
@@ -169,6 +170,10 @@ parse_ldap_user_timestamps() {
             uid = ""
             modify_timestamp = ""
         }
+        /^(uid|modifyTimestamp):: / {
+            print "parse_ldap_user_timestamps: unsupported base64-encoded LDIF value" > "/dev/stderr"
+            exit 2
+        }
         /^dn: / {
             emit_entry()
             next
@@ -201,7 +206,9 @@ set_user_account_config() {
     local tmp_conf
 
     [ -f "$source_file" ] || source_file=/dev/null
-    tmp_conf=$(mktemp "${USER_DIR}/.${username}.XXXXXX")
+    if ! tmp_conf=$(mktemp "${USER_DIR}/.${username}.XXXXXX"); then
+        return 1
+    fi
 
     if ! awk -v icon="$icon_path" -v sys="$system_account" '
         /^\[User\]$/ {
@@ -221,12 +228,18 @@ set_user_account_config() {
             }
         }
     ' "$source_file" > "$tmp_conf"; then
-        rm -f "$tmp_conf"
+        rm -f "$tmp_conf" || true
         return 1
     fi
 
-    chmod 644 "$tmp_conf"
-    mv -f "$tmp_conf" "$user_conf"
+    if ! chmod 644 "$tmp_conf"; then
+        rm -f "$tmp_conf" || true
+        return 1
+    fi
+    if ! mv -f "$tmp_conf" "$user_conf"; then
+        rm -f "$tmp_conf" || true
+        return 1
+    fi
 }
 
 # Remove only the Icon= entry from an AccountsService profile. The profile
@@ -235,13 +248,21 @@ remove_user_icon() {
     local user_conf="$1"
     local tmp_conf
 
-    tmp_conf=$(mktemp "${USER_DIR}/.$(basename "$user_conf").XXXXXX")
-    if ! awk '!/^Icon=/' "$user_conf" > "$tmp_conf"; then
-        rm -f "$tmp_conf"
+    if ! tmp_conf=$(mktemp "${USER_DIR}/.$(basename "$user_conf").XXXXXX"); then
         return 1
     fi
-    chmod 644 "$tmp_conf"
-    mv -f "$tmp_conf" "$user_conf"
+    if ! awk '!/^Icon=/' "$user_conf" > "$tmp_conf"; then
+        rm -f "$tmp_conf" || true
+        return 1
+    fi
+    if ! chmod 644 "$tmp_conf"; then
+        rm -f "$tmp_conf" || true
+        return 1
+    fi
+    if ! mv -f "$tmp_conf" "$user_conf"; then
+        rm -f "$tmp_conf" || true
+        return 1
+    fi
 }
 
 write_icon() {
@@ -250,50 +271,83 @@ write_icon() {
     local target="$ICON_DIR/$username"
     local tmp_icon
 
-    tmp_icon=$(mktemp "${ICON_DIR}/.${username}.XXXXXX")
+    if ! tmp_icon=$(mktemp "${ICON_DIR}/.${username}.XXXXXX"); then
+        log err "Could not create temporary icon for $username"
+        return 1
+    fi
     if ! printf '%s' "$photo_b64" | "$BASE64_BIN" -d > "$tmp_icon" 2>/dev/null; then
-        rm -f "$tmp_icon"
+        rm -f "$tmp_icon" || true
         log err "Could not decode jpegPhoto for $username"
         return 1
     fi
     if [ ! -s "$tmp_icon" ]; then
-        rm -f "$tmp_icon"
+        rm -f "$tmp_icon" || true
         log err "Empty jpegPhoto for $username"
         return 1
     fi
 
-    chmod 644 "$tmp_icon"
-    mv -f "$tmp_icon" "$target"
+    if ! chmod 644 "$tmp_icon"; then
+        rm -f "$tmp_icon" || true
+        log err "Could not set permissions on icon for $username"
+        return 1
+    fi
+    if ! mv -f "$tmp_icon" "$target"; then
+        rm -f "$tmp_icon" || true
+        log err "Could not install icon for $username"
+        return 1
+    fi
 }
 
 declare -A CACHED_TS=()
+declare -A CACHED_HAS_PHOTO=()
 
 load_state() {
-    local state_user state_ts
+    local state_user state_ts state_has_photo
 
     if [ ! -r "$STATE_FILE" ]; then
         return 0
     fi
-    while IFS=$'\t' read -r state_user state_ts; do
+    while IFS=$'\t' read -r state_user state_ts state_has_photo; do
         [ -n "$state_user" ] || continue
         CACHED_TS["$state_user"]="$state_ts"
+        CACHED_HAS_PHOTO["$state_user"]="$state_has_photo"
     done < "$STATE_FILE"
 }
 
 save_state() {
     local tmp_state state_user
 
-    tmp_state=$(mktemp "${STATE_DIR}/.timestamps.XXXXXX")
-    {
+    if ! tmp_state=$(mktemp "${STATE_DIR}/.timestamps.XXXXXX"); then
+        log err "Could not create temporary state file"
+        return 1
+    fi
+    if ! {
         if [ "${#CACHED_TS[@]}" -gt 0 ]; then
             for state_user in "${!CACHED_TS[@]}"; do
                 [ -n "$state_user" ] || continue
-                printf '%s\t%s\n' "$state_user" "${CACHED_TS[$state_user]}"
+                if [ -n "${CACHED_HAS_PHOTO[$state_user]:-}" ]; then
+                    printf '%s\t%s\t%s\n' "$state_user" \
+                        "${CACHED_TS[$state_user]}" "${CACHED_HAS_PHOTO[$state_user]}"
+                else
+                    printf '%s\t%s\n' "$state_user" "${CACHED_TS[$state_user]}"
+                fi
             done | LC_ALL=C sort
         fi
-    } > "$tmp_state"
-    chmod 644 "$tmp_state"
-    mv -f "$tmp_state" "$STATE_FILE"
+    } > "$tmp_state"; then
+        rm -f "$tmp_state" || true
+        log err "Could not write temporary state file"
+        return 1
+    fi
+    if ! chmod 644 "$tmp_state"; then
+        rm -f "$tmp_state" || true
+        log err "Could not set permissions on state file"
+        return 1
+    fi
+    if ! mv -f "$tmp_state" "$STATE_FILE"; then
+        rm -f "$tmp_state" || true
+        log err "Could not install state file $STATE_FILE"
+        return 1
+    fi
 }
 
 if [ ! -r "$SSSD_CONF" ]; then
@@ -332,13 +386,17 @@ else
         log_ldap_query_failure "LDAP user query" "$LDAP_RC"
         exit 1
     fi
+    if ! ALLOWED_PARSED=$(printf '%s\n' "$ALLOWED_LDIF" | parse_ldap_user_timestamps); then
+        log err "Could not parse LDAP user query results"
+        exit 1
+    fi
     while IFS=$'\t' read -r ldap_uid ldap_ts; do
         [ -n "$ldap_uid" ] || continue
         ALLOWED_SET["$ldap_uid"]=1
         if [ -n "$ldap_ts" ]; then
             LDAP_TS["$ldap_uid"]="$ldap_ts"
         fi
-    done < <(printf '%s\n' "$ALLOWED_LDIF" | parse_ldap_user_timestamps)
+    done <<< "$ALLOWED_PARSED"
 fi
 
 if ALL_LDAP_LDIF=$(ldap_query "$LDAP_ALL_USER_FILTER" uid modifyTimestamp); then
@@ -349,13 +407,18 @@ else
     exit 1
 fi
 
+if ! ALL_LDAP_PARSED=$(printf '%s\n' "$ALL_LDAP_LDIF" | parse_ldap_user_timestamps); then
+    log err "Could not parse LDAP query results for all users"
+    exit 1
+fi
+
 while IFS=$'\t' read -r ldap_uid ldap_ts; do
     [ -n "$ldap_uid" ] || continue
     LDAP_USER_SET["$ldap_uid"]=1
     if [ -z "${LDAP_TS[$ldap_uid]:-}" ] && [ -n "$ldap_ts" ]; then
         LDAP_TS["$ldap_uid"]="$ldap_ts"
     fi
-done < <(printf '%s\n' "$ALL_LDAP_LDIF" | parse_ldap_user_timestamps)
+done <<< "$ALL_LDAP_PARSED"
 
 # Allowed accounts are by definition present in LDAP, even if a restrictive
 # LDAP_ALL_USER_FILTER does not return them.
@@ -392,18 +455,40 @@ avatar_is_current() {
     local uid_short="${username%%@*}"
     local current_ts="${LDAP_TS[$uid_short]:-}"
     local cached_ts="${CACHED_TS[$uid_short]:-}"
+    local cached_has_photo="${CACHED_HAS_PHOTO[$uid_short]:-}"
     local user_conf="$USER_DIR/$username"
     local icon_path
+    local icon_grep_rc
 
     [ -n "$current_ts" ] || return 1
     [ "$current_ts" = "$cached_ts" ] || return 1
     [ -f "$user_conf" ] || return 1
     grep -Fxq 'SystemAccount=false' "$user_conf" || return 1
 
-    if grep -q '^Icon=' "$user_conf"; then
-        icon_path=$(sed -n 's/^Icon=//p' "$user_conf" | head -n 1)
-        [ -n "$icon_path" ] && [ -f "$icon_path" ] || return 1
-    fi
+    case "$cached_has_photo" in
+        1)
+            # The last successful sync wrote an avatar; profile and icon must
+            # still be present and non-empty.
+            grep -q '^Icon=' "$user_conf" || return 1
+            icon_path=$(sed -n 's/^Icon=//p' "$user_conf" | head -n 1)
+            [ -n "$icon_path" ] && [ -f "$icon_path" ] && [ -s "$icon_path" ] || return 1
+            ;;
+        0)
+            # The last successful sync found no photo and removed the Icon=
+            # entry. If an Icon= entry reappeared, verify the user again.
+            if grep -q '^Icon=' "$user_conf"; then
+                return 1
+            else
+                icon_grep_rc=$?
+                [ "$icon_grep_rc" -eq 1 ] || return 1
+            fi
+            ;;
+        *)
+            # Missing flag (state written by an older version) or unknown
+            # format: re-check the user once and store the full state.
+            return 1
+            ;;
+    esac
     return 0
 }
 
@@ -415,6 +500,7 @@ sync_user_avatar() {
     local target_icon=""
     local current_ts="${LDAP_TS[$uid_short]:-}"
     local cached_ts="${CACHED_TS[$uid_short]:-}"
+    local has_photo=0
     local sync_ok=1
 
     if [ "$FILTER_IGNORED" != "true" ] && ! user_is_allowed "$username"; then
@@ -455,12 +541,12 @@ sync_user_avatar() {
     fi
 
     if [ -n "$photo_b64" ]; then
-        if write_icon "$username" "$photo_b64"; then
-            target_icon="$ICON_DIR/$username"
-        else
+        if ! write_icon "$username" "$photo_b64"; then
             ERRORS=$((ERRORS + 1))
-            sync_ok=0
+            return 0
         fi
+        target_icon="$ICON_DIR/$username"
+        has_photo=1
     else
         debug "user $username: no jpegPhoto in LDAP, removing avatar reference"
     fi
@@ -474,6 +560,7 @@ sync_user_avatar() {
     if [ "$sync_ok" -eq 1 ]; then
         if [ -n "$current_ts" ]; then
             CACHED_TS["$uid_short"]="$current_ts"
+            CACHED_HAS_PHOTO["$uid_short"]="$has_photo"
         fi
         UPDATED_USERS=$((UPDATED_USERS + 1))
         debug "user $username: avatar updated"
@@ -555,7 +642,7 @@ fi
 # longer appear in GDM with a profile picture. No files are deleted: only the
 # Icon= entry is removed, and the image below $ICON_DIR is kept.
 cleanup_stale_icons() {
-    local user_conf username
+    local user_conf username icon_grep_rc
 
     if [ "$FILTER_IGNORED" = "true" ]; then
         debug "LDAP_USER_FILTER ignored: no stale-icon cleanup based on filter results"
@@ -575,7 +662,17 @@ cleanup_stale_icons() {
             debug "user $username: not present in LDAP, leaving AccountsService profile untouched"
             continue
         fi
-        grep -q '^Icon=' "$user_conf" || continue
+        if grep -q '^Icon=' "$user_conf"; then
+            :
+        else
+            icon_grep_rc=$?
+            if [ "$icon_grep_rc" -eq 1 ]; then
+                continue
+            fi
+            log err "Could not read AccountsService entry for $username (grep exit $icon_grep_rc)"
+            ERRORS=$((ERRORS + 1))
+            continue
+        fi
         debug "user $username: no longer allowed by LDAP_USER_FILTER, removing avatar reference"
         if ! remove_user_icon "$user_conf"; then
             log err "Could not remove Icon entry for $username"

@@ -1,3 +1,23 @@
+nubus-gdm-avatars (0.9.4) resolute; urgency=medium
+
+  * Preserve the existing AccountsService profile and avatar when writing or
+    decoding a new icon fails; leave the timestamp and photo state uncached
+    so the update is retried on the next run.
+  * Explicitly check mktemp, chmod and mv failures in profile, icon and state
+    writes, remove temporary files on error, and report those failures.
+  * Store per-user photo presence in the state cache (uid<TAB>timestamp
+    <TAB>has_photo) so missing or empty icon files and missing Icon= entries
+    are repaired, while migrating legacy two-column state once.
+  * Distinguish "no Icon= entry" from read errors when cleaning up stale
+    icons, log read errors, and fail the run.
+  * Check LDAP timestamp parser exit status, reject unsupported base64-encoded
+    uid/modifyTimestamp LDIF values, and disable LDIF line wrapping.
+  * Extend the test suite for failed decode/chmod/mv cleanup, incomplete
+    profiles/icons, legacy state migration, stale-icon read errors and LDAP
+    parser failures; update documentation accordingly.
+
+ -- tanatata <30723010+tanatata@users.noreply.github.com>  Thu, 17 Dec 2026 16:00:00 +0100
+
 nubus-gdm-avatars (0.9.3) resolute; urgency=medium
 
   * Bound every LDAP query with the configurable LDAP_TIMEOUT (default 5

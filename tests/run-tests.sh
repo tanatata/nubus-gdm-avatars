@@ -88,8 +88,12 @@ esac
 if [[ "$attr_string" == *"jpegPhoto"* ]]; then
     case "$filter" in
         *"(uid=alice)"*)
-            photo="${NUBUS_FAKE_PHOTO_ALICE:-hello world}"
-            printf 'jpegPhoto:: %s\n' "$(printf '%s' "$photo" | base64 | tr -d '\n')"
+            if [ -n "${NUBUS_FAKE_B64_ALICE:-}" ]; then
+                printf 'jpegPhoto:: %s\n' "$NUBUS_FAKE_B64_ALICE"
+            else
+                photo="${NUBUS_FAKE_PHOTO_ALICE:-hello world}"
+                printf 'jpegPhoto:: %s\n' "$(printf '%s' "$photo" | base64 | tr -d '\n')"
+            fi
             ;;
         *"(uid=carol)"*)
             if [ -n "${NUBUS_FAKE_PHOTO_CAROL:-}" ]; then
@@ -112,7 +116,12 @@ for u in "${users[@]}"; do
         carol) ts="${NUBUS_FAKE_TS_CAROL:-20261201000000Z}" ;;
         eve) ts="${NUBUS_FAKE_TS_EVE:-20261201000000Z}" ;;
     esac
-    printf 'dn: cn=%s,dc=example,dc=test\nuid: %s\nmodifyTimestamp: %s\n\n' "$u" "$u" "$ts"
+    if [ -n "${NUBUS_FAKE_LDAP_BASE64_UID:-}" ]; then
+        printf 'dn: cn=%s,dc=example,dc=test\nuid:: %s\nmodifyTimestamp: %s\n\n' \
+            "$u" "$(printf '%s' "$u" | base64 | tr -d '\n')" "$ts"
+    else
+        printf 'dn: cn=%s,dc=example,dc=test\nuid: %s\nmodifyTimestamp: %s\n\n' "$u" "$u" "$ts"
+    fi
 done
 EOF
 
@@ -199,7 +208,8 @@ fi
 
 [ -f "$WORK/state/timestamps" ] || fail "timestamp state file was not written"
 [ "$(stat -c %a "$WORK/state/timestamps")" = "644" ] || fail "timestamp state file has wrong permissions"
-grep -Fq "$(printf 'alice\t20261201000000Z')" "$WORK/state/timestamps" || fail "alice timestamp was not cached"
+grep -Fq "$(printf 'alice\t20261201000000Z\t1')" "$WORK/state/timestamps" || fail "alice timestamp/photo state was not cached"
+grep -Fq "$(printf 'carol\t20261201000000Z\t0')" "$WORK/state/timestamps" || fail "carol no-photo state was not cached"
 
 # An unchanged LDAP object must not trigger another jpegPhoto download.
 : > "$WORK/ldap.log"
@@ -215,14 +225,53 @@ run_sync "$WORK/etc/simple.conf" \
     NUBUS_FAKE_PHOTO_ALICE="hello again"
 [ "$(cat "$WORK/icons/alice")" = "hello again" ] || fail "changed avatar was not updated"
 grep -q $'\tjpegPhoto$' "$WORK/ldap.log" || fail "jpegPhoto was not downloaded after a change"
-grep -Fq "$(printf 'alice\t20261202000000Z')" "$WORK/state/timestamps" || fail "new alice timestamp was not cached"
+grep -Fq "$(printf 'alice\t20261202000000Z\t1')" "$WORK/state/timestamps" || fail "new alice timestamp/photo state was not cached"
 
 # A missing icon file must be restored even if the timestamp is unchanged.
 rm -f "$WORK/icons/alice"
 : > "$WORK/ldap.log"
-run_sync
-[ -f "$WORK/icons/alice" ] || fail "missing avatar was not restored"
+run_sync "$WORK/etc/simple.conf" \
+    NUBUS_FAKE_TS_ALICE=20261202000000Z \
+    NUBUS_FAKE_PHOTO_ALICE="hello again" >/dev/null
+[ "$(cat "$WORK/icons/alice" 2>/dev/null)" = "hello again" ] || fail "missing avatar was not restored"
 grep -q $'\tjpegPhoto$' "$WORK/ldap.log" || fail "missing avatar did not trigger a download"
+
+# An empty icon file counts as incomplete and must be restored as well.
+: > "$WORK/icons/alice"
+: > "$WORK/ldap.log"
+run_sync "$WORK/etc/simple.conf" \
+    NUBUS_FAKE_TS_ALICE=20261202000000Z \
+    NUBUS_FAKE_PHOTO_ALICE="hello again" >/dev/null
+[ "$(cat "$WORK/icons/alice")" = "hello again" ] || fail "empty avatar file was not restored"
+grep -q $'\tjpegPhoto$' "$WORK/ldap.log" || fail "empty avatar file did not trigger a download"
+
+# Missing the Icon= line in the profile must restore the avatar reference.
+grep -v '^Icon=' "$WORK/users/alice" > "$WORK/users/alice.tmp"
+mv "$WORK/users/alice.tmp" "$WORK/users/alice"
+: > "$WORK/ldap.log"
+run_sync "$WORK/etc/simple.conf" \
+    NUBUS_FAKE_TS_ALICE=20261202000000Z \
+    NUBUS_FAKE_PHOTO_ALICE="hello again" >/dev/null
+grep -q '^Icon=' "$WORK/users/alice" || fail "missing Icon= entry was not restored"
+grep -q $'\tjpegPhoto$' "$WORK/ldap.log" || fail "missing Icon= entry did not trigger a download"
+
+# Legacy two-column state has no photo flag: re-check once and upgrade it.
+awk -F '\t' 'BEGIN { OFS = "\t" } $1 == "alice" { print $1, $2; next } { print }' \
+    "$WORK/state/timestamps" > "$WORK/state/timestamps.tmp"
+mv "$WORK/state/timestamps.tmp" "$WORK/state/timestamps"
+: > "$WORK/ldap.log"
+run_sync "$WORK/etc/simple.conf" \
+    NUBUS_FAKE_TS_ALICE=20261202000000Z \
+    NUBUS_FAKE_PHOTO_ALICE="hello again" >/dev/null
+grep -q $'\tjpegPhoto$' "$WORK/ldap.log" || fail "legacy state did not trigger a re-check"
+grep -Fq "$(printf 'alice\t20261202000000Z\t1')" "$WORK/state/timestamps" || fail "legacy state was not upgraded"
+: > "$WORK/ldap.log"
+run_sync "$WORK/etc/simple.conf" \
+    NUBUS_FAKE_TS_ALICE=20261202000000Z \
+    NUBUS_FAKE_PHOTO_ALICE="hello again" >/dev/null
+if grep -q $'\tjpegPhoto$' "$WORK/ldap.log"; then
+    fail "upgraded state triggered another unnecessary download"
+fi
 
 # Non-LDAP users must keep their AccountsService profile and avatar in
 # logged-in users mode.
@@ -340,6 +389,158 @@ grep -q 'user alice: jpegPhoto unchanged' "$WORK/debug-unchanged.out" || {
 if grep -q $'\tjpegPhoto$' "$WORK/ldap.log"; then
     fail "debug run downloaded jpegPhoto for an unchanged user"
 fi
+
+# A failed jpegPhoto decode must leave the existing profile and icon intact,
+# clean up its temporary file, and not cache the failed timestamp.
+cp "$WORK/users/alice" "$WORK/alice.profile.good"
+cp "$WORK/icons/alice" "$WORK/alice.icon.good"
+SYNC_EXTRA_ARGS=(--debug)
+if run_sync "$WORK/etc/filtered.conf" \
+    NUBUS_FAKE_TS_ALICE=20261205000000Z \
+    NUBUS_FAKE_B64_ALICE='!!!notbase64' > "$WORK/decode-fail.out" 2>&1; then
+    fail "invalid jpegPhoto did not cause a non-zero exit"
+fi
+SYNC_EXTRA_ARGS=()
+cmp -s "$WORK/users/alice" "$WORK/alice.profile.good" || fail "failed jpegPhoto decode modified the profile"
+cmp -s "$WORK/icons/alice" "$WORK/alice.icon.good" || fail "failed jpegPhoto decode modified the icon"
+if find "$WORK/icons" "$WORK/users" -maxdepth 1 -name '.alice.*' | grep -q .; then
+    fail "temporary files were left behind after a failed decode"
+fi
+grep -q 'Could not decode jpegPhoto for alice' "$WORK/decode-fail.out" || fail "decode failure was not reported"
+if grep -Fq '20261205000000Z' "$WORK/state/timestamps"; then
+    fail "failed decode cached the timestamp"
+fi
+
+# Failures while creating, chmod-ing, or installing temp files must be
+# detected, leave existing files alone, and clean up temporary files.
+mkdir -p "$WORK/failchmod" "$WORK/failmv" "$WORK/failgrep"
+REAL_CHMOD=$(command -v chmod)
+REAL_MV=$(command -v mv)
+REAL_GREP=$(command -v grep)
+
+cat > "$WORK/failchmod/chmod" <<EOF
+#!/bin/bash
+for arg in "\$@"; do
+    if [ -n "\${NUBUS_TEST_FAIL_CHMOD_PREFIX:-}" ]; then
+        case "\$arg" in
+            "\$NUBUS_TEST_FAIL_CHMOD_PREFIX"*) exit 1 ;;
+        esac
+    fi
+done
+exec "$REAL_CHMOD" "\$@"
+EOF
+
+cat > "$WORK/failmv/mv" <<EOF
+#!/bin/bash
+for arg in "\$@"; do
+    if [ -n "\${NUBUS_TEST_FAIL_MV_TARGET:-}" ] && [ "\$arg" = "\$NUBUS_TEST_FAIL_MV_TARGET" ]; then
+        exit 1
+    fi
+done
+exec "$REAL_MV" "\$@"
+EOF
+
+cat > "$WORK/failgrep/grep" <<EOF
+#!/bin/bash
+for arg in "\$@"; do
+    if [ -n "\${NUBUS_TEST_GREP_FAIL_FILE:-}" ] && [ "\$arg" = "\$NUBUS_TEST_GREP_FAIL_FILE" ]; then
+        exit 2
+    fi
+done
+exec "$REAL_GREP" "\$@"
+EOF
+chmod +x "$WORK/failchmod/chmod" "$WORK/failmv/mv" "$WORK/failgrep/grep"
+
+SYNC_EXTRA_ARGS=(--debug)
+if run_sync "$WORK/etc/filtered.conf" \
+    PATH="$WORK/failchmod:$PATH" \
+    NUBUS_TEST_FAIL_CHMOD_PREFIX="$WORK/icons" \
+    NUBUS_FAKE_TS_ALICE=20261206000000Z \
+    NUBUS_FAKE_PHOTO_ALICE="chmod replacement" > "$WORK/chmod-icon-fail.out" 2>&1; then
+    fail "chmod failure for an icon did not cause a non-zero exit"
+fi
+cmp -s "$WORK/icons/alice" "$WORK/alice.icon.good" || fail "chmod failure replaced the icon"
+cmp -s "$WORK/users/alice" "$WORK/alice.profile.good" || fail "icon chmod failure modified the profile"
+if find "$WORK/icons" -maxdepth 1 -name '.alice.*' | grep -q .; then
+    fail "chmod failure left a temporary icon behind"
+fi
+grep -q 'Could not set permissions on icon for alice' "$WORK/chmod-icon-fail.out" || fail "icon chmod failure was not reported"
+if grep -Fq '20261206000000Z' "$WORK/state/timestamps"; then
+    fail "icon chmod failure cached the timestamp"
+fi
+
+if run_sync "$WORK/etc/filtered.conf" \
+    PATH="$WORK/failmv:$PATH" \
+    NUBUS_TEST_FAIL_MV_TARGET="$WORK/icons/alice" \
+    NUBUS_FAKE_TS_ALICE=20261207000000Z \
+    NUBUS_FAKE_PHOTO_ALICE="mv replacement" > "$WORK/mv-icon-fail.out" 2>&1; then
+    fail "mv failure for an icon did not cause a non-zero exit"
+fi
+cmp -s "$WORK/icons/alice" "$WORK/alice.icon.good" || fail "mv failure replaced the icon"
+cmp -s "$WORK/users/alice" "$WORK/alice.profile.good" || fail "icon mv failure modified the profile"
+if find "$WORK/icons" -maxdepth 1 -name '.alice.*' | grep -q .; then
+    fail "mv failure left a temporary icon behind"
+fi
+grep -q 'Could not install icon for alice' "$WORK/mv-icon-fail.out" || fail "icon mv failure was not reported"
+if grep -Fq '20261207000000Z' "$WORK/state/timestamps"; then
+    fail "icon mv failure cached the timestamp"
+fi
+
+if run_sync "$WORK/etc/filtered.conf" \
+    PATH="$WORK/failchmod:$PATH" \
+    NUBUS_TEST_FAIL_CHMOD_PREFIX="$WORK/users" \
+    NUBUS_FAKE_TS_ALICE=20261208000000Z \
+    NUBUS_FAKE_PHOTO_ALICE="profile chmod replacement" > "$WORK/chmod-profile-fail.out" 2>&1; then
+    fail "chmod failure for a profile did not cause a non-zero exit"
+fi
+cmp -s "$WORK/users/alice" "$WORK/alice.profile.good" || fail "profile chmod failure changed the profile"
+if find "$WORK/users" -maxdepth 1 -name '.alice.*' | grep -q .; then
+    fail "profile chmod failure left a temporary profile behind"
+fi
+grep -q 'Could not write AccountsService entry for alice' "$WORK/chmod-profile-fail.out" || fail "profile chmod failure was not reported"
+if grep -Fq '20261208000000Z' "$WORK/state/timestamps"; then
+    fail "profile chmod failure cached the timestamp"
+fi
+
+# A failing chmod during stale-icon cleanup must also be reported.
+printf '[User]\nIcon=%s/eve\nLanguage=de_DE.UTF-8\n' "$WORK/icons" > "$WORK/users/eve"
+cp "$WORK/users/eve" "$WORK/eve.profile.good"
+if run_sync "$WORK/etc/filtered.conf" \
+    PATH="$WORK/failchmod:$PATH" \
+    NUBUS_TEST_FAIL_CHMOD_PREFIX="$WORK/users" \
+    NUBUS_FAKE_TS_ALICE=20261201000000Z > "$WORK/chmod-remove-fail.out" 2>&1; then
+    fail "chmod failure during stale-icon removal did not cause a non-zero exit"
+fi
+cmp -s "$WORK/users/eve" "$WORK/eve.profile.good" || fail "failed stale-icon removal changed the profile"
+if find "$WORK/users" -maxdepth 1 -name '.eve.*' | grep -q .; then
+    fail "failed stale-icon removal left a temporary profile behind"
+fi
+grep -q 'Could not remove Icon entry for eve' "$WORK/chmod-remove-fail.out" || fail "stale-icon removal failure was not reported"
+
+# A profile read error during stale-icon cleanup must not be silently ignored.
+printf '[User]\nIcon=%s/eve\nLanguage=de_DE.UTF-8\n' "$WORK/icons" > "$WORK/users/eve"
+cp "$WORK/users/eve" "$WORK/eve.profile.good"
+if run_sync "$WORK/etc/all.conf" \
+    PATH="$WORK/failgrep:$PATH" \
+    NUBUS_TEST_GREP_FAIL_FILE="$WORK/users/eve" > "$WORK/grep-cleanup-fail.out" 2>&1; then
+    fail "profile read error during cleanup did not cause a non-zero exit"
+fi
+cmp -s "$WORK/users/eve" "$WORK/eve.profile.good" || fail "unreadable profile was modified during cleanup"
+grep -q 'Could not read AccountsService entry for eve (grep exit 2)' "$WORK/grep-cleanup-fail.out" || {
+    fail "profile read error during cleanup was not reported"
+}
+
+# Unsupported base64-encoded UID LDIF or parser failures must abort the run
+# instead of silently treating the result as an empty user list.
+if run_sync "$WORK/etc/simple.conf" NUBUS_FAKE_LDAP_BASE64_UID=1 > "$WORK/parse-all-fail.out" 2>&1; then
+    fail "base64 UID in the all-users query did not cause a non-zero exit"
+fi
+grep -q 'Could not parse LDAP query results for all users' "$WORK/parse-all-fail.out" || fail "all-users parse failure was not reported"
+if run_sync "$WORK/etc/filtered.conf" NUBUS_FAKE_LDAP_BASE64_UID=1 > "$WORK/parse-allowed-fail.out" 2>&1; then
+    fail "base64 UID in the filtered-user query did not cause a non-zero exit"
+fi
+grep -q 'Could not parse LDAP user query results' "$WORK/parse-allowed-fail.out" || fail "filtered-user parse failure was not reported"
+SYNC_EXTRA_ARGS=()
 
 # LDAP failure must cause a non-zero exit status.
 if run_sync "$WORK/etc/simple.conf" NUBUS_FAKE_LDAP_FAIL=1; then

@@ -28,7 +28,8 @@ unwanted accounts (such as machine accounts ending in `$`) from the login list.
   asynchronously at login without delaying the session
 - `/usr/lib/systemd/system/nubus-gdm-avatars.service` & `.timer`: automated sync
 - `/var/lib/nubus-gdm-avatars/timestamps`: cache of the last synchronized
-  LDAP `modifyTimestamp` per user (created at runtime)
+  LDAP `modifyTimestamp` and whether a photo was present per user (created
+  at runtime)
 
 ## Integration with univention-domain-join
 
@@ -65,13 +66,18 @@ the accounts matching `LDAP_USER_FILTER`, loads their `jpegPhoto` and writes:
 - `Icon=...` and `SystemAccount=false` to
   `/var/lib/AccountsService/users/<user>`.
 
-The script stores each user's LDAP `modifyTimestamp` in
-`/var/lib/nubus-gdm-avatars/timestamps`. On subsequent runs, `jpegPhoto` is
-only downloaded when the LDAP object has a different modification timestamp or
-the AccountsService entry (profile or icon file) is missing or incomplete. This
-keeps the hourly synchronization cheap even in larger environments. If the
-LDAP server does not provide `modifyTimestamp`, the avatar is downloaded on
-every run.
+The script stores each user's LDAP `modifyTimestamp` and whether a photo was
+present in `/var/lib/nubus-gdm-avatars/timestamps` (one
+`uid<TAB>modifyTimestamp<TAB>has_photo` line per user). On subsequent runs,
+`jpegPhoto` is only downloaded when the LDAP object has a different
+modification timestamp or the AccountsService entry is missing or incomplete:
+for a cached photo, an empty icon file or a missing `Icon=` entry in the
+profile also triggers a repair. This keeps the hourly synchronization cheap
+even in larger environments. State written by older versions without the
+photo flag is re-checked once and upgraded. If the LDAP server does not
+provide `modifyTimestamp`, the avatar is downloaded on every run. Failed icon
+writes or decodes leave the existing profile and icon untouched and are
+retried later.
 
 When `LDAP_USER_FILTER` is enforced (`IGNORE_LDAP_FILTER="false"` or
 `ONLY_LOCAL_HOMES="false"`), users that do not match the filter are hidden from
@@ -190,8 +196,9 @@ nubus-gdm-avatars: user carol: avatar updated
 nubus-gdm-avatars: sync finished: 3 user(s) processed, 2 updated, 1 unchanged
 ```
 
-A user's timestamp is only cached after a successful update, so a failed
-update is retried on the next run.
+A user's timestamp and photo flag are only cached after a successful update,
+so a failed update is retried on the next run while the existing profile and
+icon remain intact.
 
 ## Prebuilt packages (binary and source)
 
@@ -220,12 +227,12 @@ sudo apt install build-essential debhelper
 dpkg-buildpackage -us -uc
 ```
 
-This produces, among others, `../nubus-gdm-avatars_0.9.3_all.deb`.
+This produces, among others, `../nubus-gdm-avatars_0.9.4_all.deb`.
 
 ## Installation
 
 ```bash
-sudo apt install ../nubus-gdm-avatars_0.9.3_all.deb
+sudo apt install ../nubus-gdm-avatars_0.9.4_all.deb
 ```
 
 ## Tests
