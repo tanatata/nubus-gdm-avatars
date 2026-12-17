@@ -66,6 +66,23 @@ the accounts matching `LDAP_USER_FILTER`, loads their `jpegPhoto` and writes:
 - `Icon=...` and `SystemAccount=false` to
   `/var/lib/AccountsService/users/<user>`.
 
+After updating a profile or icon, the script notifies a running accounts-daemon
+by calling `org.freedesktop.Accounts.User.SetIconFile` on the system D-Bus
+(via `busctl`, addressed as `/org/freedesktop/Accounts/User<UID>`). The daemon
+updates its cached icon state and emits `User.Changed`, so a running GDM login
+screen refreshes the avatar without restarting accounts-daemon or GDM. The
+package service runs as root, satisfying the
+`org.freedesktop.accounts.user-administration` polkit authorization. Removing
+an icon sends an empty filename to clear the daemon state while the script
+preserves the stored image file. This refresh is enabled by default and can be
+disabled with `ACCOUNTS_DAEMON_REFRESH="false"`; it is best-effort, so a missing
+daemon, missing system bus, or failed `SetIconFile` call logs a warning without
+failing the run and the files remain authoritative for the next daemon start.
+Because `SystemAccount` is read-only in AccountsService 23.13.9 on Ubuntu
+26.04, filter-based hiding and unhiding is not updated live by this call;
+`SystemAccount=` changes take effect after accounts-daemon is restarted or
+reloaded (for example at the next boot).
+
 The script stores each user's LDAP `modifyTimestamp` and whether a photo was
 present in `/var/lib/nubus-gdm-avatars/timestamps` (one
 `uid<TAB>modifyTimestamp<TAB>has_photo` line per user). On subsequent runs,
@@ -119,6 +136,9 @@ by debhelper, so custom changes are preserved across package upgrades.
 - `ONLY_LOCAL_HOMES`: selects the synchronization mode (see below).
 - `LDAP_TIMEOUT`: maximum time in seconds for each LDAP query (default `5`).
   Increase it for a very large or slow directory.
+- `ACCOUNTS_DAEMON_REFRESH`: `true` (default) calls `SetIconFile` on a running
+  accounts-daemon after profile or icon changes so GDM updates live. Set to
+  `false` to disable the D-Bus refresh call.
 - `DEBUG`: `true` prints per-user progress to stdout. It is mainly intended for
   manual runs and can also be enabled with `--debug` (see below).
 
@@ -227,12 +247,12 @@ sudo apt install build-essential debhelper
 dpkg-buildpackage -us -uc
 ```
 
-This produces, among others, `../nubus-gdm-avatars_0.9.4_all.deb`.
+This produces, among others, `../nubus-gdm-avatars_0.9.5_all.deb`.
 
 ## Installation
 
 ```bash
-sudo apt install ../nubus-gdm-avatars_0.9.4_all.deb
+sudo apt install ../nubus-gdm-avatars_0.9.5_all.deb
 ```
 
 ## Tests

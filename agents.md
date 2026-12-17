@@ -75,13 +75,32 @@ must not appear on the login screen (machine accounts ending in `$`, `nobody`,
   shows the default picture. Never delete the profile or the icon file; keep
   the image for a later re-add. In logged-in users mode, accounts absent from
   LDAP are not modified at all.
-- **AccountsService output:** icons in
+- **AccountsService output and live refresh:** icons in
   `/var/lib/AccountsService/icons/<user>`, `Icon=` and `SystemAccount=` in
   `/var/lib/AccountsService/users/<user>`. Writes are atomic (checked temp
   file creation, `chmod` and `mv`, with temp cleanup on failure), files end up
   mode 0644. A failed icon download/decode/write leaves the existing profile,
   `Icon=` entry and icon intact and does not cache the timestamp/photo state;
-  profile or state write failures are counted and reported.
+  profile or state write failures are counted and reported. After profile or
+  icon changes the script calls system D-Bus
+  `org.freedesktop.Accounts.User.SetIconFile` via `busctl` on
+  `/org/freedesktop/Accounts/User<UID>` (icon path or empty string to clear)
+  so accounts-daemon emits `User.Changed` and a running GDM picks up new
+  avatars. This is controlled by `ACCOUNTS_DAEMON_REFRESH` (default `true`;
+  `false` skips all calls). The refresh is best-effort: missing `busctl`,
+  missing accounts-daemon/system bus, UID lookup failure or D-Bus errors log a
+  warning without failing the sync; profile/icon files stay authoritative for
+  the next daemon start. Call it before the final profile write because
+  accounts-daemon's `SetIconFile` also writes its cached profile data. When
+  clearing an icon (`SetIconFile("")`), AccountsService deletes
+  `$ICON_DIR/<user>`; back the file up first and always restore it so this
+  script never deletes icon files. The service runs as root, which satisfies
+  the `org.freedesktop.accounts.user-administration` polkit action, and the
+  system D-Bus policy permits sending to `org.freedesktop.Accounts`. In
+  Ubuntu 26.04 AccountsService 23.13.9, `SystemAccount` is read-only over
+  D-Bus, so filter-based hiding/unhiding is not refreshed live by `SetIconFile`
+  and takes effect only after accounts-daemon restarts/reloads; document this
+  limitation.
 - **LDAP parsing and cleanup errors:** LDAP LDIF timestamp output is parsed
   with checked exit status; unsupported base64-encoded `uid`/`modifyTimestamp`
   values are rejected instead of yielding an empty user list, and
@@ -99,7 +118,8 @@ must not appear on the login screen (machine accounts ending in `$`, `nobody`,
   variables for testing.
 - `etc/nubus-gdm-avatars/config.conf`: `LDAP_USER_FILTER`,
   `IGNORE_LDAP_FILTER` (default `true`), `HIDE_FILTERED_USERS` (default
-  `true`), `ONLY_LOCAL_HOMES`, `LDAP_TIMEOUT` (default `5`), `DEBUG`.
+  `true`), `ONLY_LOCAL_HOMES`, `LDAP_TIMEOUT` (default `5`),
+  `ACCOUNTS_DAEMON_REFRESH` (default `true`), `DEBUG`.
 - `/var/lib/nubus-gdm-avatars/timestamps`: runtime cache of the last
   successfully synchronized `modifyTimestamp` and photo presence
   (`has_photo`) per user (created by the service's `StateDirectory`; safe to
@@ -116,7 +136,8 @@ must not appear on the login screen (machine accounts ending in `$`, `nobody`,
   (`ProtectSystem=strict`, `ProtectHome=read-only`, empty capability set,
   `SystemCallFilter=@system-service`, `StateDirectory=nubus-gdm-avatars`,
   `ReadWritePaths=/var/lib/AccountsService`). `ProtectHome` must stay readable
-  because the "logged-in users" mode inspects `/home`.
+  because the "logged-in users" mode inspects `/home`. `RestrictAddressFamilies`
+  includes `AF_UNIX` for the system D-Bus refresh call.
 
 ## Packaging (Debian + Ubuntu best practices)
 
@@ -134,16 +155,17 @@ must not appear on the login screen (machine accounts ending in `$`, `nobody`,
 ## Tests
 
 - `./tests/run-tests.sh` – self-contained suite with mocked `ldapsearch`, `id`,
-  `logger`; covers avatar writing, filtering, stale icon removal, both sync
+  `logger`, `busctl`; covers avatar writing, filtering, stale icon removal, both sync
   modes (incl. non-LDAP accounts left untouched, filter ignored and filter
   enforced), `HIDE_FILTERED_USERS` default, `modifyTimestamp` change detection
   (no download for unchanged users, restore of missing/empty icons and missing
   `Icon=` entries, migration of legacy state), failed icon decode and
   `chmod`/`mv` cleanup preserving existing files, stale-icon read-error
   handling, LDAP parser failure/base64 rejection, debug output, LDAP failure
-  and timeout handling (including fail-fast per-user queries), asynchronous
-  PAM trigger, missing `sssd.conf`, and the Domain Users filter incl.
-  `%LDAP_BASE%` substitution.
+  and timeout handling (including fail-fast per-user queries), accounts-daemon
+  refresh calls (default enabled, disabled, failures, icon preservation on
+  clear and stale cleanup), asynchronous PAM trigger, missing `sssd.conf`,
+  and the Domain Users filter incl. `%LDAP_BASE%` substitution.
   Use `TMPDIR` to relocate its work directory.
 - `reuse lint` – must report no missing licensing information.
 - Always run the tests before committing. A full `dpkg-buildpackage -us -uc -b`

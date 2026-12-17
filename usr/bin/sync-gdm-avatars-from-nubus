@@ -22,6 +22,7 @@ ID_BIN="${NUBUS_ID:-id}"
 LOGGER_BIN="${NUBUS_LOGGER:-logger}"
 BASE64_BIN="${NUBUS_BASE64:-base64}"
 TIMEOUT_BIN="${NUBUS_TIMEOUT:-timeout}"
+BUSCTL_BIN="${NUBUS_BUSCTL:-busctl}"
 
 # Defaults. %LDAP_BASE% is replaced with the actual LDAP search base after
 # reading the SSSD configuration.
@@ -36,6 +37,9 @@ IGNORE_LDAP_FILTER="true"
 # Upper bound in seconds for each LDAP query, so an unreachable server does
 # not block logins, package installation, or timer runs indefinitely.
 LDAP_TIMEOUT="5"
+# Notify a running accounts-daemon after profile/icon updates so GDM picks up
+# avatar changes without restarting the daemon.
+ACCOUNTS_DAEMON_REFRESH="true"
 DEBUG="false"
 
 DEBUG_CLI="false"
@@ -298,6 +302,75 @@ write_icon() {
     fi
 }
 
+# Ask a running AccountsService daemon to refresh its cached user state
+# after the profile/icon files were changed. SetIconFile emits User.Changed
+# and notifies icon-file, which GDM listens to. Passing an empty filename
+# clears the daemon's icon reference; AccountsService then deletes
+# $ICON_DIR/$username, so keep a temporary copy and restore it afterwards
+# (this script never deletes icon files).
+#
+# The D-Bus call is best-effort: if accounts-daemon or the system bus is not
+# available, log a warning and leave the files as the source of truth for the
+# next daemon start. A non-zero return value means a saved icon could not be
+# restored after the call.
+refresh_accounts_daemon() {
+    local username="$1"
+    local icon_path="$2"
+    local icon_file="$ICON_DIR/$username"
+    local backup_file=""
+    local uid object_path
+    local refresh_failed=0
+
+    if [ "$ACCOUNTS_DAEMON_REFRESH" != "true" ]; then
+        return 0
+    fi
+
+    if ! uid=$("$ID_BIN" -u "$username" 2>/dev/null) || [[ ! "$uid" =~ ^[0-9]+$ ]]; then
+        log warning "Cannot refresh accounts-daemon for $username: could not determine numeric UID"
+        return 0
+    fi
+
+    if ! command -v "$BUSCTL_BIN" >/dev/null 2>&1; then
+        log warning "Cannot refresh accounts-daemon for $username: $BUSCTL_BIN not found"
+        return 0
+    fi
+
+    if [ -z "$icon_path" ] && [ -f "$icon_file" ]; then
+        if ! backup_file=$(mktemp "${ICON_DIR}/.${username}.refresh.XXXXXX"); then
+            log warning "Cannot back up icon for $username before refreshing accounts-daemon; skipping refresh"
+            return 0
+        fi
+        if ! cp -p "$icon_file" "$backup_file"; then
+            rm -f "$backup_file" || true
+            log warning "Cannot back up icon for $username before refreshing accounts-daemon; skipping refresh"
+            return 0
+        fi
+    fi
+
+    object_path="/org/freedesktop/Accounts/User${uid}"
+    if ! "$TIMEOUT_BIN" --kill-after=2 5 \
+        "$BUSCTL_BIN" --system --timeout=5 call \
+        org.freedesktop.Accounts "$object_path" \
+        org.freedesktop.Accounts.User SetIconFile s "$icon_path" \
+        >/dev/null 2>&1; then
+        refresh_failed=1
+    fi
+
+    if [ -n "$backup_file" ]; then
+        if ! mv -f "$backup_file" "$icon_file"; then
+            log err "Could not restore icon for $username after accounts-daemon refresh (backup kept at $backup_file)"
+            return 1
+        fi
+    fi
+
+    if [ "$refresh_failed" -eq 1 ]; then
+        log warning "Could not refresh accounts-daemon for $username (SetIconFile failed)"
+    else
+        debug "user $username: refreshed accounts-daemon icon state"
+    fi
+    return 0
+}
+
 declare -A CACHED_TS=()
 declare -A CACHED_HAS_PHOTO=()
 
@@ -506,6 +579,9 @@ sync_user_avatar() {
     if [ "$FILTER_IGNORED" != "true" ] && ! user_is_allowed "$username"; then
         if [ "$HIDE_FILTERED_USERS" = "true" ]; then
             debug "user $username: not allowed by LDAP_USER_FILTER, hiding from GDM"
+            if ! refresh_accounts_daemon "$username" ""; then
+                ERRORS=$((ERRORS + 1))
+            fi
             if ! set_user_account_config "$username" "" "true"; then
                 log err "Could not write AccountsService entry for $username"
                 ERRORS=$((ERRORS + 1))
@@ -551,6 +627,12 @@ sync_user_avatar() {
         debug "user $username: no jpegPhoto in LDAP, removing avatar reference"
     fi
 
+    # Refresh before writing the profile because SetIconFile also saves the
+    # daemon's cached profile data, which may be older than our direct writes.
+    if ! refresh_accounts_daemon "$username" "$target_icon"; then
+        ERRORS=$((ERRORS + 1))
+        sync_ok=0
+    fi
     if ! set_user_account_config "$username" "$target_icon" "false"; then
         log err "Could not write AccountsService entry for $username"
         ERRORS=$((ERRORS + 1))
@@ -674,6 +756,9 @@ cleanup_stale_icons() {
             continue
         fi
         debug "user $username: no longer allowed by LDAP_USER_FILTER, removing avatar reference"
+        if ! refresh_accounts_daemon "$username" ""; then
+            ERRORS=$((ERRORS + 1))
+        fi
         if ! remove_user_icon "$user_conf"; then
             log err "Could not remove Icon entry for $username"
             ERRORS=$((ERRORS + 1))

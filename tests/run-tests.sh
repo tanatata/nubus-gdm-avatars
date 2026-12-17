@@ -127,6 +127,16 @@ EOF
 
 cat > "$WORK/bin/id" <<'EOF'
 #!/bin/sh
+if [ "${1:-}" = "-u" ]; then
+    case "${2:-}" in
+        alice) printf '%s\n' 1001 ;;
+        bob) printf '%s\n' 1002 ;;
+        carol) printf '%s\n' 1003 ;;
+        eve) printf '%s\n' 1004 ;;
+        *) exit 1 ;;
+    esac
+    exit 0
+fi
 case "${1:-}" in
     alice|bob|carol|eve) exit 0 ;;
     *) exit 1 ;;
@@ -138,7 +148,27 @@ cat > "$WORK/bin/logger" <<'EOF'
 exit 0
 EOF
 
-chmod 755 "$WORK/bin/ldapsearch" "$WORK/bin/id" "$WORK/bin/logger"
+cat > "$WORK/bin/busctl" <<'EOF'
+#!/bin/bash
+{
+    printf 'BEGIN'
+    for arg in "$@"; do
+        printf '|%s' "$arg"
+    done
+    printf '|END\n'
+} >> "${NUBUS_FAKE_BUSCTL_LOG:-/dev/null}"
+
+if [ "${NUBUS_FAKE_BUSCTL_FAIL:-0}" = "1" ]; then
+    exit 1
+fi
+
+if [ -n "${NUBUS_FAKE_BUSCTL_DELETE_EMPTY_ICON:-}" ] && [ -z "${!#}" ]; then
+    rm -f "$NUBUS_FAKE_BUSCTL_DELETE_EMPTY_ICON" || true
+fi
+exit 0
+EOF
+
+chmod 755 "$WORK/bin/ldapsearch" "$WORK/bin/id" "$WORK/bin/logger" "$WORK/bin/busctl"
 
 SYNC_EXTRA_ARGS=()
 run_sync() {
@@ -155,8 +185,10 @@ run_sync() {
         NUBUS_LDAPSEARCH="$WORK/bin/ldapsearch" \
         NUBUS_ID="$WORK/bin/id" \
         NUBUS_LOGGER="$WORK/bin/logger" \
+        NUBUS_BUSCTL="$WORK/bin/busctl" \
         NUBUS_BASE64="$(command -v base64)" \
         NUBUS_FAKE_LDAP_LOG="$WORK/ldap.log" \
+        NUBUS_FAKE_BUSCTL_LOG="$WORK/busctl.log" \
         "$@" \
         "$ROOT/usr/bin/sync-gdm-avatars-from-nubus" "${SYNC_EXTRA_ARGS[@]}"
 }
@@ -188,6 +220,7 @@ fi
 rm -f "$WORK/icons/alice" "$WORK/users/alice" "$WORK/users/bob" "$WORK/state/timestamps"
 printf '[User]\nIcon=/old/icon\nLanguage=de_DE.UTF-8\n' > "$WORK/users/carol"
 : > "$WORK/ldap.log"
+: > "$WORK/busctl.log"
 run_sync
 
 [ "$(cat "$WORK/icons/alice")" = "hello world" ] || fail "alice avatar was not written"
@@ -210,6 +243,15 @@ fi
 [ "$(stat -c %a "$WORK/state/timestamps")" = "644" ] || fail "timestamp state file has wrong permissions"
 grep -Fq "$(printf 'alice\t20261201000000Z\t1')" "$WORK/state/timestamps" || fail "alice timestamp/photo state was not cached"
 grep -Fq "$(printf 'carol\t20261201000000Z\t0')" "$WORK/state/timestamps" || fail "carol no-photo state was not cached"
+
+# By default the changed users are refreshed through accounts-daemon;
+# carol's removed icon reference is cleared with an empty filename.
+grep -Fxq "BEGIN|--system|--timeout=5|call|org.freedesktop.Accounts|/org/freedesktop/Accounts/User1001|org.freedesktop.Accounts.User|SetIconFile|s|$WORK/icons/alice|END" "$WORK/busctl.log" || {
+    fail "alice accounts-daemon refresh call was not made"
+}
+grep -Fxq "BEGIN|--system|--timeout=5|call|org.freedesktop.Accounts|/org/freedesktop/Accounts/User1003|org.freedesktop.Accounts.User|SetIconFile|s||END" "$WORK/busctl.log" || {
+    fail "carol accounts-daemon clear call was not made"
+}
 
 # An unchanged LDAP object must not trigger another jpegPhoto download.
 : > "$WORK/ldap.log"
@@ -583,6 +625,91 @@ grep -q 'jpegPhoto query for alice timed out after 1s' "$WORK/timeout-user.out" 
 grep -Fq '/usr/bin/systemctl --no-block --quiet start nubus-gdm-avatars.service' \
     "$ROOT/usr/share/pam-configs/nubus-gdm-avatars" || {
     fail "PAM profile runs the LDAP sync synchronously"
+}
+
+# AccountsService refresh: disabling, failure handling and icon preservation.
+cat > "$WORK/etc/refresh.conf" <<EOF
+ONLY_LOCAL_HOMES="true"
+HIDE_FILTERED_USERS="true"
+EOF
+cat > "$WORK/etc/refresh-disabled.conf" <<EOF
+ONLY_LOCAL_HOMES="true"
+HIDE_FILTERED_USERS="true"
+ACCOUNTS_DAEMON_REFRESH="false"
+EOF
+
+# Establish a known photo state for alice and carol.
+rm -f "$WORK/state/timestamps"
+run_sync "$WORK/etc/refresh.conf" \
+    NUBUS_FAKE_TS_ALICE=20261220000000Z \
+    NUBUS_FAKE_PHOTO_ALICE="refresh alice" \
+    NUBUS_FAKE_TS_CAROL=20261220000000Z \
+    NUBUS_FAKE_PHOTO_CAROL="refresh carol" >/dev/null
+[ "$(cat "$WORK/icons/carol")" = "refresh carol" ] || fail "refresh setup did not write carol icon"
+
+# Disabling ACCOUNTS_DAEMON_REFRESH skips all SetIconFile calls but still
+# updates profiles and icons.
+: > "$WORK/busctl.log"
+run_sync "$WORK/etc/refresh-disabled.conf" \
+    NUBUS_FAKE_TS_ALICE=20261221000000Z \
+    NUBUS_FAKE_PHOTO_ALICE="disabled alice" \
+    NUBUS_FAKE_TS_CAROL=20261221000000Z \
+    NUBUS_FAKE_PHOTO_CAROL="disabled carol" >/dev/null
+[ "$(cat "$WORK/icons/alice")" = "disabled alice" ] || fail "disabled refresh did not update alice avatar"
+[ "$(cat "$WORK/icons/carol")" = "disabled carol" ] || fail "disabled refresh did not update carol avatar"
+[ ! -s "$WORK/busctl.log" ] || fail "SetIconFile was called with ACCOUNTS_DAEMON_REFRESH=false"
+
+# A failing SetIconFile call is a warning, not a sync failure, and files are
+# still updated.
+: > "$WORK/busctl.log"
+run_sync "$WORK/etc/refresh.conf" \
+    NUBUS_FAKE_TS_ALICE=20261222000000Z \
+    NUBUS_FAKE_PHOTO_ALICE="failed refresh alice" \
+    NUBUS_FAKE_TS_CAROL=20261222000000Z \
+    NUBUS_FAKE_PHOTO_CAROL="failed refresh carol" \
+    NUBUS_FAKE_BUSCTL_FAIL=1 \
+    NUBUS_DEBUG=true > "$WORK/refresh-fail.out" 2>&1 || {
+    fail "accounts-daemon refresh failure caused a non-zero exit"
+}
+[ "$(cat "$WORK/icons/alice")" = "failed refresh alice" ] || fail "refresh failure prevented alice update"
+[ "$(cat "$WORK/icons/carol")" = "failed refresh carol" ] || fail "refresh failure prevented carol update"
+grep -q 'warning: Could not refresh accounts-daemon for alice (SetIconFile failed)' "$WORK/refresh-fail.out" || {
+    fail "accounts-daemon refresh failure was not reported"
+}
+
+# Clearing the AccountsService icon must not delete the stored image file,
+# even though SetIconFile("") removes $ICON_DIR/<user>.
+: > "$WORK/busctl.log"
+run_sync "$WORK/etc/refresh.conf" \
+    NUBUS_FAKE_TS_ALICE=20261222000000Z \
+    NUBUS_FAKE_TS_CAROL=20261223000000Z \
+    NUBUS_FAKE_PHOTO_CAROL= \
+    NUBUS_FAKE_BUSCTL_DELETE_EMPTY_ICON="$WORK/icons/carol" >/dev/null
+[ "$(cat "$WORK/icons/carol")" = "failed refresh carol" ] || {
+    fail "icon file was not restored after clearing the AccountsService icon"
+}
+grep -Fxq "BEGIN|--system|--timeout=5|call|org.freedesktop.Accounts|/org/freedesktop/Accounts/User1003|org.freedesktop.Accounts.User|SetIconFile|s||END" "$WORK/busctl.log" || {
+    fail "clear refresh call for carol was not recorded"
+}
+if grep -q '^Icon=' "$WORK/users/carol"; then
+    fail "carol Icon entry remained after no-photo refresh"
+fi
+if find "$WORK/icons" -maxdepth 1 -name '.carol.*' | grep -q .; then
+    fail "icon refresh left a temporary backup behind"
+fi
+
+# Filter-based stale-icon cleanup also refreshes the daemon and preserves the
+# image file.
+printf '[User]\nIcon=%s/eve\nLanguage=de_DE.UTF-8\n' "$WORK/icons" > "$WORK/users/eve"
+printf 'eve image' > "$WORK/icons/eve"
+: > "$WORK/busctl.log"
+run_sync "$WORK/etc/filtered.conf"
+if grep -q '^Icon=' "$WORK/users/eve"; then
+    fail "stale Icon entry for eve was not removed"
+fi
+[ "$(cat "$WORK/icons/eve")" = "eve image" ] || fail "stale icon cleanup deleted eve's image"
+grep -Fxq "BEGIN|--system|--timeout=5|call|org.freedesktop.Accounts|/org/freedesktop/Accounts/User1004|org.freedesktop.Accounts.User|SetIconFile|s||END" "$WORK/busctl.log" || {
+    fail "stale-icon cleanup did not refresh accounts-daemon for eve"
 }
 
 mv "$WORK/etc/sssd.conf" "$WORK/etc/sssd.conf.bak"

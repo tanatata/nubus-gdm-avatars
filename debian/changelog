@@ -1,3 +1,20 @@
+nubus-gdm-avatars (0.9.5) resolute; urgency=medium
+
+  * Refresh a running accounts-daemon after profile and icon updates by
+    calling org.freedesktop.Accounts.User.SetIconFile over the system D-Bus,
+    so a running GDM login screen picks up new avatars without restarting the
+    daemon or GDM.
+  * Add the ACCOUNTS_DAEMON_REFRESH option (default true) to disable the
+    AccountsService refresh call. Failed, unavailable or disabled D-Bus
+    refreshes never fail the synchronization; failures are logged as warnings.
+  * Preserve stored icon files when clearing an AccountsService icon, and
+    document that SystemAccount changes require an accounts-daemon reload on
+    Ubuntu 26.04 (AccountsService 23.13.9).
+  * Add systemd to Depends for busctl, and extend the test suite for default,
+    disabled and failing refresh calls plus icon preservation.
+
+ -- tanatata <30723010+tanatata@users.noreply.github.com>  Thu, 17 Dec 2026 22:00:00 +0100
+
 nubus-gdm-avatars (0.9.4) resolute; urgency=medium
 
   * Preserve the existing AccountsService profile and avatar when writing or

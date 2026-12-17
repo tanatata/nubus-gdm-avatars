@@ -12,7 +12,7 @@ Homepage: https://github.com/tanatata/nubus-gdm-avatars
 
 Package: nubus-gdm-avatars
 Architecture: all
-Depends: accountsservice, dconf-cli, ldap-utils, libpam-modules, libpam-runtime, sssd, univention-domain-join-cli, ${misc:Depends}
+Depends: accountsservice, dconf-cli, ldap-utils, libpam-modules, libpam-runtime, sssd, systemd, univention-domain-join-cli, ${misc:Depends}
 Recommends: gdm3
 Description: Sync Univention Nubus LDAP jpegPhoto avatars to Ubuntu GDM3
  Synchronizes LDAP jpegPhoto profile images from Univention Nubus into
