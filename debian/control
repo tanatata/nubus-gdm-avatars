@@ -23,4 +23,4 @@ Description: Sync Univention Nubus LDAP jpegPhoto avatars to Ubuntu GDM3
  univention-domain-join-cli.
  .
  A systemd timer syncs hourly and shortly after boot; a PAM profile also
- triggers a sync at interactive login.
+ starts a sync asynchronously at interactive login.

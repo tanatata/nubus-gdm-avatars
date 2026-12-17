@@ -1,4 +1,4 @@
-.TH SYNC\-GDM\-AVATARS\-FROM\-NUBUS 8 "2026-12-12" "nubus-gdm-avatars" "System Administration"
+.TH SYNC\-GDM\-AVATARS\-FROM\-NUBUS 8 "2026-12-17" "nubus-gdm-avatars" "System Administration"
 .SH NAME
 sync\-gdm\-avatars\-from\-nubus \- synchronize Univention Nubus LDAP avatars into the Ubuntu AccountsService
 .SH SYNOPSIS
@@ -79,9 +79,22 @@ accounts; the filter always applies in this mode.
 The script is normally executed by
 .BR nubus\-gdm\-avatars.service
 via a systemd timer, once during package installation, and at interactive login
-through a PAM profile. It can also be run manually with
+through a PAM profile. At login the PAM profile uses
+.BR systemctl " --no\-block"
+to start the service asynchronously, so the session does not wait for LDAP.
+The script can also be run manually with
 .BR \-\-debug
 to follow the synchronization on stdout.
+.PP
+Each LDAP query is limited to
+.B LDAP_TIMEOUT
+seconds (default 5) via the LDAP library network timeout and an outer process
+timeout. If the LDAP server is unreachable, the query is aborted instead of
+blocking an installation, timer run, or service start. An initial query
+failure exits before changing any profile. If a per-user
+.I jpegPhoto
+query fails, remaining users and filter-based cleanup are skipped for that
+run. Existing profile and icon files are never deleted on failure.
 .SH OPTIONS
 .TP
 .BR \-\-debug
@@ -100,6 +113,7 @@ Configuration file providing
 .BR IGNORE_LDAP_FILTER ,
 .BR HIDE_FILTERED_USERS ,
 .BR ONLY_LOCAL_HOMES ,
+.BR LDAP_TIMEOUT ,
 and
 .BR DEBUG .
 The placeholder
@@ -136,12 +150,13 @@ All paths and helper binaries can be overridden for testing:
 .BR NUBUS_LDAPSEARCH ,
 .BR NUBUS_ID ,
 .BR NUBUS_LOGGER ,
+.BR NUBUS_BASE64 ,
 and
-.BR NUBUS_BASE64 .
+.BR NUBUS_TIMEOUT .
 .SH EXIT STATUS
 The script exits with status 0 on success and with a non\-zero status if the
-SSSD configuration or machine secret is missing, the LDAP query fails, or any
-account could not be updated.
+SSSD configuration or machine secret is missing, an LDAP query fails or times
+out, or any account could not be updated.
 .SH SEE ALSO
 .BR systemctl (1),
 .BR sssd.conf (5),

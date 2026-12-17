@@ -24,7 +24,8 @@ unwanted accounts (such as machine accounts ending in `$`) from the login list.
 - `/usr/bin/sync-gdm-avatars-from-nubus`: synchronization script
 - `/etc/nubus-gdm-avatars/config.conf`: LDAP filter and sync configuration
 - `/etc/dconf/db/gdm.d/99-nubus-gdm-avatars`: enables the user list in GDM3
-- `/usr/share/pam-configs/nubus-gdm-avatars`: triggers a sync at login
+- `/usr/share/pam-configs/nubus-gdm-avatars`: starts the sync service
+  asynchronously at login without delaying the session
 - `/usr/lib/systemd/system/nubus-gdm-avatars.service` & `.timer`: automated sync
 - `/var/lib/nubus-gdm-avatars/timestamps`: cache of the last synchronized
   LDAP `modifyTimestamp` per user (created at runtime)
@@ -42,7 +43,18 @@ The sync runs:
 
 - once during package installation,
 - one minute after each boot and hourly via a systemd timer,
-- additionally at every interactive PAM login.
+- additionally at every interactive PAM login. The PAM profile asks systemd to
+  start the sync service asynchronously (`systemctl --no-block`), so the login
+  itself does not wait for the LDAP query or avatar download.
+
+Every LDAP query is bounded by `LDAP_TIMEOUT` seconds (default `5`) using both
+`ldapsearch`'s network timeout and an outer process timeout. If the LDAP server
+is unavailable — for example when the desktop has no access to the corporate
+network — the run aborts promptly instead of hanging. An initial query failure
+exits before changing any profile; if a per-user `jpegPhoto` query fails, the
+remaining users and filter-based cleanup are skipped for that run. The timer
+and package installation runs are therefore bounded as well, while existing
+AccountsService profiles and icons remain untouched on failure.
 
 The script reads `ldap_uri`, `ldap_search_base` and `ldap_default_bind_dn` from
 `/etc/sssd/sssd.conf` and binds with the password from `/etc/machine.secret`.
@@ -99,6 +111,8 @@ by debhelper, so custom changes are preserved across package upgrades.
 - `HIDE_FILTERED_USERS`: `true` (default) sets `SystemAccount=true` for
   filtered local accounts. Only effective when the filter is enforced.
 - `ONLY_LOCAL_HOMES`: selects the synchronization mode (see below).
+- `LDAP_TIMEOUT`: maximum time in seconds for each LDAP query (default `5`).
+  Increase it for a very large or slow directory.
 - `DEBUG`: `true` prints per-user progress to stdout. It is mainly intended for
   manual runs and can also be enabled with `--debug` (see below).
 
@@ -145,6 +159,7 @@ sudo ldapsearch -x -LLL \
   -H "$(grep -m1 -E '^[[:space:]]*ldap_uri[[:space:]]*=' /etc/sssd/sssd.conf | sed 's/^[^=]*= *//')" \
   -D "$(grep -m1 -E '^[[:space:]]*ldap_default_bind_dn[[:space:]]*=' /etc/sssd/sssd.conf | sed 's/^[^=]*= *//')" \
   -y /etc/machine.secret \
+  -o nettimeout=5 \
   -b "$(grep -m1 -E '^[[:space:]]*ldap_search_base[[:space:]]*=' /etc/sssd/sssd.conf | sed 's/^[^=]*= *//')" \
   '(objectClass=posixAccount)' uid
 ```
@@ -205,12 +220,12 @@ sudo apt install build-essential debhelper
 dpkg-buildpackage -us -uc
 ```
 
-This produces, among others, `../nubus-gdm-avatars_0.9.2_all.deb`.
+This produces, among others, `../nubus-gdm-avatars_0.9.3_all.deb`.
 
 ## Installation
 
 ```bash
-sudo apt install ../nubus-gdm-avatars_0.9.2_all.deb
+sudo apt install ../nubus-gdm-avatars_0.9.3_all.deb
 ```
 
 ## Tests

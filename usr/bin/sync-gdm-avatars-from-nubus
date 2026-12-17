@@ -21,6 +21,7 @@ LDAPSEARCH_BIN="${NUBUS_LDAPSEARCH:-ldapsearch}"
 ID_BIN="${NUBUS_ID:-id}"
 LOGGER_BIN="${NUBUS_LOGGER:-logger}"
 BASE64_BIN="${NUBUS_BASE64:-base64}"
+TIMEOUT_BIN="${NUBUS_TIMEOUT:-timeout}"
 
 # Defaults. %LDAP_BASE% is replaced with the actual LDAP search base after
 # reading the SSSD configuration.
@@ -32,6 +33,9 @@ ONLY_LOCAL_HOMES="true"
 # In logged-in users mode, ignore LDAP_USER_FILTER and synchronize every
 # account with a local home directory that exists in LDAP.
 IGNORE_LDAP_FILTER="true"
+# Upper bound in seconds for each LDAP query, so an unreachable server does
+# not block logins, package installation, or timer runs indefinitely.
+LDAP_TIMEOUT="5"
 DEBUG="false"
 
 DEBUG_CLI="false"
@@ -76,6 +80,7 @@ fi
 ERRORS=0
 UPDATED_USERS=0
 UNCHANGED_USERS=0
+LDAP_FAILED=0
 
 log() {
     local level="$1"
@@ -96,6 +101,13 @@ debug() {
     fi
 }
 
+case "$LDAP_TIMEOUT" in
+    ''|*[!0-9]*|0)
+        log err "LDAP_TIMEOUT must be a positive integer: $LDAP_TIMEOUT"
+        exit 1
+        ;;
+esac
+
 sssd_value() {
     local key="$1"
     awk -v key="$key" '
@@ -111,8 +123,30 @@ sssd_value() {
 ldap_query() {
     local filter="$1"
     shift
-    "$LDAPSEARCH_BIN" -x -LLL -H "$LDAP_URI" -D "$BIND_DN" \
-        -y "$BIND_PW_FILE" -b "$LDAP_BASE" "$filter" "$@"
+    "$TIMEOUT_BIN" --kill-after=2 "$LDAP_TIMEOUT" \
+        "$LDAPSEARCH_BIN" -x -LLL -H "$LDAP_URI" -D "$BIND_DN" \
+        -y "$BIND_PW_FILE" -b "$LDAP_BASE" \
+        -o "nettimeout=${LDAP_TIMEOUT}" \
+        "$filter" "$@"
+}
+
+log_ldap_query_failure() {
+    local description="$1"
+    local rc="$2"
+
+    if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+        log err "$description timed out after ${LDAP_TIMEOUT}s"
+    else
+        log err "$description failed"
+    fi
+}
+
+ldap_failed() {
+    if [ "$LDAP_FAILED" -eq 1 ]; then
+        debug "LDAP query failed: aborting remaining users"
+        return 0
+    fi
+    return 1
 }
 
 ldap_escape() {
@@ -290,8 +324,12 @@ declare -A LDAP_TS=()
 if [ "$FILTER_IGNORED" = "true" ]; then
     debug "LDAP_USER_FILTER is ignored: every logged-in account present in LDAP is synchronized"
 else
-    if ! ALLOWED_LDIF=$(ldap_query "$LDAP_USER_FILTER" uid modifyTimestamp); then
-        log err "LDAP user query failed"
+    LDAP_RC=0
+    if ALLOWED_LDIF=$(ldap_query "$LDAP_USER_FILTER" uid modifyTimestamp); then
+        :
+    else
+        LDAP_RC=$?
+        log_ldap_query_failure "LDAP user query" "$LDAP_RC"
         exit 1
     fi
     while IFS=$'\t' read -r ldap_uid ldap_ts; do
@@ -303,8 +341,11 @@ else
     done < <(printf '%s\n' "$ALLOWED_LDIF" | parse_ldap_user_timestamps)
 fi
 
-if ! ALL_LDAP_LDIF=$(ldap_query "$LDAP_ALL_USER_FILTER" uid modifyTimestamp); then
-    log err "LDAP query for all users failed"
+if ALL_LDAP_LDIF=$(ldap_query "$LDAP_ALL_USER_FILTER" uid modifyTimestamp); then
+    :
+else
+    LDAP_RC=$?
+    log_ldap_query_failure "LDAP query for all users" "$LDAP_RC"
     exit 1
 fi
 
@@ -398,13 +439,18 @@ sync_user_avatar() {
     debug "user $username: checking jpegPhoto (modifyTimestamp ${current_ts:-unknown}, cached ${cached_ts:-none})"
 
     escaped_uid=$(ldap_escape "$uid_short")
-    if ! photo_b64=$(ldap_query "(uid=$escaped_uid)" jpegPhoto | awk '
+    LDAP_RC=0
+    if photo_b64=$(ldap_query "(uid=$escaped_uid)" jpegPhoto | awk '
         /^jpegPhoto:: / { print substr($0, 13); flag = 1; next }
         /^ / && flag { print substr($0, 2); next }
         { flag = 0 }
     ' | tr -d '\n'); then
-        log err "jpegPhoto query for $username failed"
+        :
+    else
+        LDAP_RC=$?
+        log_ldap_query_failure "jpegPhoto query for $username" "$LDAP_RC"
         ERRORS=$((ERRORS + 1))
+        LDAP_FAILED=1
         return 0
     fi
 
@@ -475,6 +521,9 @@ if [ "$ONLY_LOCAL_HOMES" = "true" ]; then
                 continue
             fi
             process_user "$USERNAME"
+            if ldap_failed; then
+                break
+            fi
         done
     fi
 else
@@ -486,12 +535,18 @@ else
         for UID_ENTRY in "${!ALLOWED_SET[@]}"; do
             "$ID_BIN" "$UID_ENTRY" >/dev/null 2>&1 || continue
             process_user "$UID_ENTRY"
+            if ldap_failed; then
+                break
+            fi
         done
     fi
 
-    if [ "${#LOCAL_USERS[@]}" -gt 0 ]; then
+    if [ "$LDAP_FAILED" -eq 0 ] && [ "${#LOCAL_USERS[@]}" -gt 0 ]; then
         for USERNAME in "${LOCAL_USERS[@]}"; do
             process_user "$USERNAME"
+            if ldap_failed; then
+                break
+            fi
         done
     fi
 fi
@@ -529,7 +584,11 @@ cleanup_stale_icons() {
     done
 }
 
-cleanup_stale_icons
+if [ "$LDAP_FAILED" -eq 1 ]; then
+    debug "LDAP query failed: skipping stale-icon cleanup"
+else
+    cleanup_stale_icons
+fi
 save_state
 
 debug "sync finished: ${#PROCESSED_USERS[@]} user(s) processed, $UPDATED_USERS updated, $UNCHANGED_USERS unchanged"

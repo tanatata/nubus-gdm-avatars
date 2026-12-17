@@ -41,7 +41,7 @@ attrs=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -x|-LLL) shift ;;
-        -H|-D|-y|-b) shift 2 ;;
+        -H|-D|-y|-b|-o) shift 2 ;;
         -*) shift ;;
         *)
             if [ -z "$filter" ]; then
@@ -66,6 +66,14 @@ fi
 
 # Record filter and requested attributes for later assertions.
 printf '%s\t%s\n' "$filter" "$attr_string" >> "${NUBUS_FAKE_LDAP_LOG:-/dev/null}"
+
+if [ -n "${NUBUS_FAKE_LDAP_SLEEP:-}" ]; then
+    exec sleep "$NUBUS_FAKE_LDAP_SLEEP"
+fi
+
+if [ -n "${NUBUS_FAKE_LDAP_HANG_ATTR:-}" ] && [[ "$attr_string" == *"$NUBUS_FAKE_LDAP_HANG_ATTR"* ]]; then
+    exec sleep "${NUBUS_FAKE_LDAP_HANG_SECONDS:-30}"
+fi
 
 users=()
 case "$filter" in
@@ -337,6 +345,44 @@ fi
 if run_sync "$WORK/etc/simple.conf" NUBUS_FAKE_LDAP_FAIL=1; then
     fail "LDAP failure did not cause a non-zero exit"
 fi
+
+# An unreachable or hanging LDAP server must be aborted after LDAP_TIMEOUT
+# instead of blocking the caller indefinitely.
+cat > "$WORK/etc/timeout.conf" <<EOF
+LDAP_TIMEOUT="1"
+DEBUG="true"
+EOF
+start=$(date +%s)
+if run_sync "$WORK/etc/timeout.conf" NUBUS_FAKE_LDAP_SLEEP=30 > "$WORK/timeout.out" 2>&1; then
+    fail "LDAP timeout did not cause a non-zero exit"
+fi
+end=$(date +%s)
+[ $((end - start)) -lt 5 ] || fail "LDAP timeout took too long to abort"
+grep -q 'timed out after 1s' "$WORK/timeout.out" || fail "LDAP timeout was not reported"
+
+# A mid-run LDAP failure must abort the remaining users instead of waiting
+# LDAP_TIMEOUT again for every account.
+rm -f "$WORK/state/timestamps"
+: > "$WORK/ldap.log"
+start=$(date +%s)
+if run_sync "$WORK/etc/timeout.conf" NUBUS_FAKE_LDAP_HANG_ATTR=jpegPhoto > "$WORK/timeout-user.out" 2>&1; then
+    fail "LDAP timeout during a user query did not cause a non-zero exit"
+fi
+end=$(date +%s)
+[ $((end - start)) -lt 5 ] || fail "LDAP user timeout did not abort promptly"
+[ "$(grep -c $'\tjpegPhoto$' "$WORK/ldap.log" || true)" -eq 1 ] || {
+    fail "LDAP failure did not stop the remaining user queries"
+}
+grep -q 'jpegPhoto query for alice timed out after 1s' "$WORK/timeout-user.out" || {
+    fail "user LDAP timeout was not reported"
+}
+
+# Interactive login must not wait for LDAP: PAM starts the systemd service
+# asynchronously.
+grep -Fq '/usr/bin/systemctl --no-block --quiet start nubus-gdm-avatars.service' \
+    "$ROOT/usr/share/pam-configs/nubus-gdm-avatars" || {
+    fail "PAM profile runs the LDAP sync synchronously"
+}
 
 mv "$WORK/etc/sssd.conf" "$WORK/etc/sssd.conf.bak"
 if run_sync; then

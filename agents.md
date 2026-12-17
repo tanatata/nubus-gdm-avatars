@@ -35,7 +35,17 @@ must not appear on the login screen (machine accounts ending in `$`, `nobody`,
   duplicate-conffile warning).
 - **Sync triggers:** once at install (`postinst`), one minute after boot and
   hourly via `nubus-gdm-avatars.timer`, and at interactive PAM login via
-  `/usr/share/pam-configs/nubus-gdm-avatars`.
+  `/usr/share/pam-configs/nubus-gdm-avatars`. The PAM hook starts the systemd
+  service asynchronously (`systemctl --no-block --quiet start
+  nubus-gdm-avatars.service`) so login never waits for LDAP.
+- **Bounded LDAP failures:** every `ldap_query` is limited by configurable
+  `LDAP_TIMEOUT` seconds (default `5`) using both `ldapsearch`'s
+  `-o nettimeout=...` and an outer `timeout --kill-after=2` wrapper. Never run
+  `ldapsearch` without a timeout. Initial query failure exits before modifying
+  profiles; a per-user query failure sets `LDAP_FAILED`, aborts the remaining
+  users, skips filter-based cleanup for that run, saves already completed
+  state, and exits non-zero. This keeps offline desktops, package installation,
+  and timer runs responsive while LDAP is unreachable.
 - **Sync modes:** `ONLY_LOCAL_HOMES=true` (default, "logged-in users") only
   updates accounts that have a home directory below `/home`, i.e. users who
   logged in at least once. With the default `IGNORE_LDAP_FILTER=true`, the
@@ -75,7 +85,7 @@ must not appear on the login screen (machine accounts ending in `$`, `nobody`,
   variables for testing.
 - `etc/nubus-gdm-avatars/config.conf`: `LDAP_USER_FILTER`,
   `IGNORE_LDAP_FILTER` (default `true`), `HIDE_FILTERED_USERS` (default
-  `true`), `ONLY_LOCAL_HOMES`, `DEBUG`.
+  `true`), `ONLY_LOCAL_HOMES`, `LDAP_TIMEOUT` (default `5`), `DEBUG`.
 - `/var/lib/nubus-gdm-avatars/timestamps`: runtime cache of the last
   successfully synchronized `modifyTimestamp` per user (created by the
   service's `StateDirectory`; safe to delete).
@@ -83,7 +93,8 @@ must not appear on the login screen (machine accounts ending in `$`, `nobody`,
   (`disable-user-list=false`), compiled with `dconf update` in maintainer
   scripts.
 - `usr/share/pam-configs/nubus-gdm-avatars`: PAM profile (managed with
-  `pam-auth-update --package`).
+  `pam-auth-update --package`); starts the sync service asynchronously with
+  `systemctl --no-block` instead of running the LDAP script synchronously.
 - `debian/sync-gdm-avatars-from-nubus.8` (+ `debian/nubus-gdm-avatars.manpages`):
   manual page, keeps lintian's `no-manual-page` warning away.
 - `debian/nubus-gdm-avatars.service` + `.timer`: hardened oneshot service
@@ -112,8 +123,9 @@ must not appear on the login screen (machine accounts ending in `$`, `nobody`,
   modes (incl. non-LDAP accounts left untouched, filter ignored and filter
   enforced), `HIDE_FILTERED_USERS` default, `modifyTimestamp` change detection
   (no download for unchanged users, restore of missing icons), debug output,
-  LDAP failure, missing `sssd.conf`, and the Domain Users filter incl.
-  `%LDAP_BASE%` substitution.
+  LDAP failure and timeout handling (including fail-fast per-user queries),
+  asynchronous PAM trigger, missing `sssd.conf`, and the Domain Users filter
+  incl. `%LDAP_BASE%` substitution.
   Use `TMPDIR` to relocate its work directory.
 - `reuse lint` – must report no missing licensing information.
 - Always run the tests before committing. A full `dpkg-buildpackage -us -uc -b`
